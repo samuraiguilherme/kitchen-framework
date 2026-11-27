@@ -264,11 +264,27 @@ function dropNulls(value: unknown): unknown {
 }
 export const isProductKind = (kind?: string): kind is ProductKind =>
   kind !== undefined && Object.hasOwn(productSchemas, kind);
+// Restores absent nullable keys as null, so validation accepts both the
+// hosted form (every key present) and the consumer form (nulls dropped). That
+// makes validation idempotent: provider wrappers validate the same output twice.
+function fillNullable(schema: unknown, value: unknown): unknown {
+  const node = schema as { type?: unknown; properties?: Record<string, unknown>; items?: unknown };
+  if (Array.isArray(value)) return node.items ? value.map((item) => fillNullable(node.items, item)) : value;
+  if (!value || typeof value !== "object" || !node.properties) return value;
+  const result: Record<string, unknown> = { ...(value as Record<string, unknown>) };
+  for (const [key, property] of Object.entries(node.properties)) {
+    const type = (property as { type?: unknown }).type;
+    if (result[key] === undefined && Array.isArray(type) && type.includes("null")) result[key] = null;
+    else if (result[key] !== undefined) result[key] = fillNullable(property, result[key]);
+  }
+  return result;
+}
 export function validateProductOutput(kind: ProductKind, value: unknown): unknown {
   const validator = productValidators[kind];
-  if (!validator(value))
+  const filled = fillNullable(productSchemas[kind], value);
+  if (!validator(filled))
     throw new Error(`Invalid ${kind} output: ${ajv.errorsText(validator.errors)}`);
-  return dropNulls(value);
+  return dropNulls(filled);
 }
 
 // One place selects the output contract for every provider request: the schema

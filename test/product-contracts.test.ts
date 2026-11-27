@@ -49,6 +49,24 @@ describe("provider contracts", () => {
     expect(() => validateProductOutput("product-compliance", { verdict: "fine", refs: [], reason: "" })).toThrow();
   });
 
+  it("validation is idempotent: the provider wrapper re-validates output whose nulls were dropped", () => {
+    const hosted = {
+      answers: [{
+        questionKey: "q", topic: "answers", subject: "value",
+        appliesTo: { topics: ["answers"], stations: [], global: false },
+        claims: [claim], conflicts: [], escalate: false, reason: "brief", confidence: "high",
+      }],
+    };
+    const once = validateProductOutput("product-answer", hosted);
+    expect(validateProductOutput("product-answer", once)).toEqual(once);
+    // The same contract validates both inside the attempt and in cliProvider.
+    const contract = contractFor({ kind: "product-answer", role: "author", station: "spec", config: claude });
+    expect(contract.validate(contract.validate(hosted))).toEqual(once);
+    // Required non-nullable keys are still enforced.
+    expect(() => validateProductOutput("product-answer", { answers: [{ ...hosted.answers[0], claims: [{ ...claim, text: undefined }] }] }))
+      .toThrow(/text/);
+  });
+
   it("every product schema is hosted-compatible: closed objects, all keys required, no root anyOf", () => {
     const visit = (schema: Record<string, unknown>) => {
       expect(schema.anyOf).toBeUndefined();

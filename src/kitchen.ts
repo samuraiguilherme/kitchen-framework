@@ -1173,7 +1173,9 @@ export class Kitchen {
     if (!escalated.length) return false;
     if (!options.ask) {
       if (pending) {
+        // A failed run that resumed into waiting for answers no longer has an error.
         pending.status = "awaiting-input";
+        delete pending.error;
         pending.output = { ...(pending.output ?? blank), questions: escalated.map(({ id, text }) => ({ id, text })) };
         pending.escalations = escalated.map((q) => ({ questionKey: q.key, text: q.text, reason: q.escalation ?? "" }));
       }
