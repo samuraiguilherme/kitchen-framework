@@ -124,6 +124,25 @@ describe("ownership-safe file lock", () => {
     expect(files(lockDir, "gen-").filter((f) => f.endsWith(".released")).length).toBe(2);
   }, 30000);
 
+  it("a contender that saw the lock free never skips past a holder who took it meanwhile", async () => {
+    const { lockDir, workDir } = setup();
+    deadGeneration(lockDir, 1);
+    const child = run(["new", lockDir, workDir, "1"], { LOCK_PAUSE: "1" });
+    // Wait until the child has observed gen-1 as free and paused before claiming.
+    const deadline = Date.now() + 15000;
+    while (!files(workDir, "paused-").length && Date.now() < deadline) await new Promise((r) => setTimeout(r, 20));
+    expect(files(workDir, "paused-")).toHaveLength(1);
+    const held = await FileLock.acquire(lockDir, { mode: "fail-fast" });
+    expect(held.generation).toBe(2);
+    writeFileSync(path.join(workDir, "go"), "");
+    await new Promise((r) => setTimeout(r, 600));
+    writeFileSync(path.join(workDir, "parent-released"), "");
+    held.release();
+    expect(await child).toBe(0);
+    expect(files(workDir, "entered-early-")).toEqual([]);
+    expect(files(workDir, "done-")).toHaveLength(1);
+  }, 30000);
+
   it.each(["lock:temp-partial", "lock:after-temp"])(
     "a crash at %s leaves no generation without metadata and does not block",
     async (point) => {

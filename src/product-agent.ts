@@ -83,6 +83,10 @@ export function sourceResolver(context: ProductContext): (quote: Quote) => Resol
       const text = context.loaded.files.get(file);
       return text === undefined ? undefined : { text, authority: "authoritative", level: "explicit", label: file };
     }
+    // The feature request is the operator's own words, so it carries human
+    // authority for this feature. Lines are numbered as shown in the prompt.
+    if (quote.source === "request")
+      return { text: context.state.request, authority: "authoritative", level: "explicit", label: "request" };
     if (quote.source === "decision") {
       const decision = quote.decisionId ? decisions.get(quote.decisionId) : undefined;
       if (!decision) return undefined;
@@ -179,7 +183,7 @@ function sharedPromptContext(context: ProductContext): string {
     `FILE ${doc.path} (approved by ${doc.approver})\n${numbered(doc.content)}`).join("\n\n");
   return [
     `Feature: ${context.state.feature}. Station: ${context.station}.`,
-    `Original request: ${context.state.request}`,
+    `FEATURE REQUEST written by the operator (source "request", path null; quote with these line numbers):\n${numbered(context.state.request)}`,
     `Policy topics: ${JSON.stringify(context.loaded.policy.topics)}`,
     `PRODUCT AUTHORITY AND APPLICABLE DECISIONS (quote these with exact line numbers):\n${authorityText(context.loaded, context.view)}`,
     `APPROVED FEATURE DOCUMENTS (source "document"):\n${documents || "none"}`,

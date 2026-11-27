@@ -19,7 +19,15 @@ export class Storage {
   file(feature: string): string {
     return path.join(this.directory(feature), "state.json");
   }
+  // Throws a clear, actionable error for a feature that was never started.
+  requireStarted(feature: string): void {
+    if (!existsSync(this.file(feature)))
+      throw new Error(
+        `Feature ${feature} has not been started in this project. Run kitchen start ${feature} --request-file <path> first.`,
+      );
+  }
   read(feature: string): FeatureState {
+    this.requireStarted(feature);
     const state: FeatureState = JSON.parse(
       readFileSync(this.file(feature), "utf8"),
     );

@@ -73,6 +73,22 @@ describe("product CLI", () => {
     expect(unknown.stderr).toMatch(/Unknown decision LD-9/);
   });
 
+  it("explains an unstarted feature instead of a raw ENOENT, leaving no directories", async () => {
+    const root = repository();
+    expect((await cli(root, ["init"])).code).toBe(0);
+    for (const args of [
+      ["product", "adopt", "ui-enhancement", "--ref", "HEAD", "--actor", "Gui"],
+      ["product", "ask", "ui-enhancement", "intent"],
+      ["status", "ui-enhancement"],
+    ]) {
+      const result = await cli(root, args);
+      expect(result.code, args.join(" ")).not.toBe(0);
+      expect(result.stderr).toContain("Feature ui-enhancement has not been started in this project. Run kitchen start ui-enhancement");
+      expect(result.stderr).not.toMatch(/ENOENT/);
+    }
+    expect(existsSync(path.join(root, ".kitchen/features/ui-enhancement"))).toBe(false);
+  });
+
   it("explains an unknown product subcommand", async () => {
     const root = repository();
     const result = await cli(root, ["product", "frobnicate"]);

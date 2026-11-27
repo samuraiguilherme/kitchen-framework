@@ -116,11 +116,13 @@ export class FileLock {
     try {
       for (;;) {
         if (options.signal?.aborted) throw new Error("Lock wait cancelled.");
-        const busy = FileLock.busyOwner(directory, options.legacyFile);
+        const { busy, observed } = FileLock.observe(directory, options.legacyFile);
         if (!busy) {
-          const current = generations(directory).at(-1) ?? 0;
           fault("lock:observed-free");
-          const next = current + 1;
+          // Claim exactly the generation after the one observed free. Reading
+          // the directory again here would let a contender that took the lock
+          // in between be skipped over, giving two holders.
+          const next = observed + 1;
           try {
             linkSync(temporary, generationFile(directory, next));
           } catch (error) {
@@ -157,21 +159,23 @@ export class FileLock {
     }
   }
 
-  private static busyOwner(directory: string, legacyFile?: string): { pid: number } | undefined {
+  // One observation of the lock: the highest generation and, if it is held
+  // by a live owner, that owner.
+  private static observe(directory: string, legacyFile?: string): { busy?: { pid: number }; observed: number } {
+    const observed = generations(directory).at(-1) ?? 0;
     if (legacyFile && existsSync(legacyFile)) {
       try {
         const legacy = JSON.parse(readFileSync(legacyFile, "utf8")) as { pid: number };
-        if (typeof legacy.pid === "number" && alive({ pid: legacy.pid })) return legacy;
+        if (typeof legacy.pid === "number" && alive({ pid: legacy.pid })) return { busy: legacy, observed };
       } catch {
         // A partially written legacy lock has an unknown owner. Older versions
         // write it immediately after exclusive creation, so treat it as live.
-        return { pid: -1 };
+        return { busy: { pid: -1 }, observed };
       }
     }
-    const current = generations(directory).at(-1);
-    if (current === undefined || existsSync(releasedFile(directory, current))) return undefined;
-    const owner = readOwner(generationFile(directory, current));
-    return alive(owner) ? owner : undefined;
+    if (observed === 0 || existsSync(releasedFile(directory, observed))) return { observed };
+    const owner = readOwner(generationFile(directory, observed));
+    return alive(owner) ? { busy: owner, observed } : { observed };
   }
 
   private markReleased(): void {

@@ -62,6 +62,16 @@ describe("candidate decision extraction", () => {
   });
 });
 
+describe("feature request source", () => {
+  it("resolves the operator's request as authoritative explicit text", () => {
+    const base = context(async () => ({}));
+    const request = ["Line one.", "Masks get their own page."].join("\n");
+    const resolve = sourceResolver({ ...base, state: { ...base.state, request } });
+    expect(resolve({ source: "request", startLine: 2, endLine: 2, text: "own page" }))
+      .toMatchObject({ authority: "authoritative", level: "explicit", label: "request", text: request });
+  });
+});
+
 describe("document provenance", () => {
   const approved = (actor: string, provenance: NonNullable<FeatureState["stations"]["intent"]>["productContext"]) => ({
     intent: {

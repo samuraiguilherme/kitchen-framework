@@ -130,6 +130,32 @@ describe("product agent workflow", () => {
     expect(await kitchen.report("answer")).toContain("## Product decisions");
   });
 
+  it.each([
+    ["accepts", "masks page should have its own page", "awaiting-approval"],
+    ["escalates a misquote of", "masks share the main page", "awaiting-input"],
+  ])("%s the feature request as a quoted source", async (_label, text, status) => {
+    const request = [
+      "Simplify the desktop UI.",
+      "The masks page should have its own page for CRUD.",
+      "Keep the components.",
+    ].join("\n");
+    const { kitchen, store } = productFixture({
+      questions: (_request, count) => count === 1 ? [{ id: "masks", text: "Where do mask CRUD operations live?" }] : [],
+      answer: (question) => ({
+        questionKey: question.questionKey, topic: "answers", subject: "masks page", appliesTo: { topics: ["answers"], global: false },
+        claims: [{ id: "c1", kind: "intent", text: "Masks get a dedicated CRUD page.", derivation: "direct",
+          quotes: [{ source: "request", startLine: 2, endLine: 2, text }], premises: [] }],
+        conflicts: [], escalate: false, reason: "request", confidence: "high",
+      }),
+    });
+    await kitchen.start("answer", { request });
+    const state = await kitchen.run("answer", "intent");
+    expect(state.stations.intent?.status).toBe(status);
+    if (status === "awaiting-approval")
+      expect(store.entries()[0]).toMatchObject({ kind: "agent", supportLevel: "explicit" });
+    else expect(state.stations.intent?.escalations?.[0]?.reason).toMatch(/not found verbatim in request:2-2/);
+  });
+
   it("escalates a reserved question, pauses non-interactively, and records a human answer", async () => {
     const billing = (_request: Request, count: number) => count === 1 ? [{ id: "price", text: "What billing price applies?" }] : [];
     const { kitchen, store, authorCalls } = productFixture({ questions: billing });

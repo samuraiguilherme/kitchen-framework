@@ -25,6 +25,8 @@ function barrier(name: string): void {
 }
 
 function critical(): void {
+  if (process.env.LOCK_PAUSE === "1" && !existsSync(path.join(workDir, "parent-released")))
+    writeFileSync(path.join(workDir, `entered-early-${id}`), "");
   const inside = path.join(workDir, `inside-${id}`);
   writeFileSync(inside, "");
   if (readdirSync(workDir).some((f) => f.startsWith("inside-") && f !== `inside-${id}`))
@@ -73,6 +75,13 @@ async function modern(): Promise<void> {
   setFaultHook((point) => {
     if (point === crashPoint) process.exit(91);
     if (point === "lock:observed-free" && process.env.LOCK_BARRIER === "1") barrier("observed");
+    if (point === "lock:observed-free" && process.env.LOCK_PAUSE === "1" && !existsSync(path.join(workDir, "go"))) {
+      // Pause between observing the lock free and claiming it, until the
+      // parent has taken the lock in between.
+      writeFileSync(path.join(workDir, `paused-${id}`), "");
+      const deadline = Date.now() + 10000;
+      while (!existsSync(path.join(workDir, "go")) && Date.now() < deadline) sleep(10);
+    }
   });
   const lock = await FileLock.acquire(lockDir, { mode: "wait", timeoutMs: 20000 });
   try {

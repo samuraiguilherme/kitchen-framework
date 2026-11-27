@@ -52,7 +52,8 @@ export interface ProductAuthority {
 // ---------------------------------------------------------------------------
 // Claims (shared by answers and candidate assessments)
 
-export type QuoteSource = "policy" | "brief" | "decision" | "document" | "repo";
+// "request" is the feature request the operator wrote at kitchen start.
+export type QuoteSource = "policy" | "brief" | "request" | "decision" | "document" | "repo";
 export interface Quote {
   source: QuoteSource;
   path?: string;

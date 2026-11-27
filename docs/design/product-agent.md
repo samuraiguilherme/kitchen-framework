@@ -5,6 +5,7 @@ Prepared 2026-11-27 against `8ba913c`. Status: Phase 1 implemented on branch `pr
 **Phase 1 implementation notes.**
 - A human answer to an escalated question supersedes the feature's agent decisions on the same topic and subject (a `supersede` store entry). Retraction and generalization are explicit CLI operations.
 - Candidate-decision findings are advisory: approval stays human in Phase 1.
+- The feature request is an additional quote source (`request`) with human authority for its own feature; it was missing from the original source list.
 - A station's relevant view excludes decisions the same feature made at later stations, so answering at spec does not stale an approved intent.
 - The intent-transaction approval protocol (§4.2) and publication identity (§4.3) belong to Phase 3. Phase 1 keeps today's approval and publish paths, adding only the view check under the store lock.
 

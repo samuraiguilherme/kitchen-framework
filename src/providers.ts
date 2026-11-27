@@ -178,7 +178,7 @@ const fileProposalValidator = ajv.compile(fileProposalSchema);
 const nullable = (type: string) => ({ type: [type, "null"] });
 const appliesToSchema = object({ topics: strings, stations: strings, global: { type: "boolean" } });
 const quoteSchema = object({
-  source: { type: "string", enum: ["policy", "brief", "decision", "document", "repo"] },
+  source: { type: "string", enum: ["policy", "brief", "request", "decision", "document", "repo"] },
   path: nullable("string"),
   decisionId: nullable("string"),
   startLine: { type: "integer", minimum: 1 },

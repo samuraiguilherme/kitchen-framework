@@ -1091,6 +1091,8 @@ export class Kitchen {
   }
   async adopt(feature: string, ref: string, actor: string): Promise<{ state: FeatureState; staled: string[] }> {
     if (!actor.trim()) throw new Error("Adopting a product authority requires --actor.");
+    // Check before locking so a mistyped feature leaves no directories behind.
+    this.storage.requireStarted(validateFeature(feature));
     return this.locked(feature, async () => {
       const state = await this.status(feature);
       if (!productEnabled(loadConfig(this.root)))
@@ -1102,6 +1104,7 @@ export class Kitchen {
   }
   // Answers pending questions with the product agent without calling the author.
   async productAsk(feature: string, station: Station, options: Pick<RunOptions, "signal" | "onProgress"> = {}): Promise<FeatureState> {
+    this.storage.requireStarted(validateFeature(feature));
     return this.locked(feature, async () => {
       const state = await this.status(feature);
       if (!this.product.active(state)) throw new Error("This feature is not product-active (enable product support and pin an authority).");
