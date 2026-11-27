@@ -3,6 +3,7 @@ import {
   createReadStream,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   rmdirSync,
   writeFileSync,
@@ -174,6 +175,119 @@ const verifyAuthorValidator = ajv.compile(verifyAuthorSchema);
 const reviewValidator = ajv.compile(reviewSchema);
 const discoveryValidator = ajv.compile(discoverySchema);
 const fileProposalValidator = ajv.compile(fileProposalSchema);
+const nullable = (type: string) => ({ type: [type, "null"] });
+const appliesToSchema = object({ topics: strings, stations: strings, global: { type: "boolean" } });
+const quoteSchema = object({
+  source: { type: "string", enum: ["policy", "brief", "decision", "document", "repo"] },
+  path: nullable("string"),
+  decisionId: nullable("string"),
+  startLine: { type: "integer", minimum: 1 },
+  endLine: { type: "integer", minimum: 1 },
+  text: { type: "string", minLength: 1 },
+});
+const claimSchema = object({
+  id: str,
+  kind: { type: "string", enum: ["intent", "current-behavior"] },
+  text: { type: "string", minLength: 1 },
+  derivation: { type: "string", enum: ["direct", "inferred", "assumption"] },
+  quotes: { type: "array", items: quoteSchema },
+  premises: {
+    ...strings,
+    description: "Claim IDs, or quote:<index> for this claim's own quotes, that this claim is derived from.",
+  },
+  reasoning: nullable("string"),
+  reversible: nullable("boolean"),
+});
+const locationSchema = object({ path: str, startLine: { type: "integer", minimum: 1 }, endLine: { type: "integer", minimum: 1 }, text: str });
+const extractedSchema = object({ ref: str, topic: str, subject: str, statement: str, location: locationSchema });
+export const productSchemas = {
+  "product-answer": object({
+    answers: {
+      type: "array",
+      items: object({
+        questionKey: str,
+        topic: str,
+        subject: str,
+        appliesTo: appliesToSchema,
+        claims: { type: "array", items: claimSchema },
+        conflicts: strings,
+        escalate: { type: "boolean" },
+        reason: str,
+        confidence: { type: "string", enum: ["high", "medium", "low"] },
+      }),
+    },
+  }),
+  "product-extract": object({
+    decisions: { type: "array", items: extractedSchema },
+    omitted: { type: "array", items: extractedSchema },
+  }),
+  "product-assess": object({
+    assessments: {
+      type: "array",
+      items: object({
+        ref: str, topic: str, subject: str, appliesTo: appliesToSchema,
+        claims: { type: "array", items: claimSchema }, conflicts: strings,
+      }),
+    },
+  }),
+  "product-support": object({
+    claims: {
+      type: "array",
+      items: object({ id: str, verdict: { type: "string", enum: ["entailed", "partial", "not-entailed"] }, reason: str }),
+    },
+    coverage: { type: "string", enum: ["complete", "incomplete"] },
+    reason: str,
+  }),
+  "product-compliance": object({
+    verdict: { type: "string", enum: ["compliant", "violation", "uncertain"] },
+    refs: strings,
+    reason: str,
+  }),
+} as const;
+export type ProductKind = keyof typeof productSchemas;
+const productValidators = Object.fromEntries(
+  Object.entries(productSchemas).map(([kind, schema]) => [kind, ajv.compile(schema)]),
+) as Record<ProductKind, ReturnType<typeof ajv.compile>>;
+// Hosted structured output needs every key present; optional values arrive as
+// null and are dropped here so consumers see undefined.
+function dropNulls(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(dropNulls);
+  if (value && typeof value === "object")
+    return Object.fromEntries(Object.entries(value).filter(([, item]) => item !== null).map(([key, item]) => [key, dropNulls(item)]));
+  return value;
+}
+export const isProductKind = (kind?: string): kind is ProductKind =>
+  kind !== undefined && Object.hasOwn(productSchemas, kind);
+export function validateProductOutput(kind: ProductKind, value: unknown): unknown {
+  const validator = productValidators[kind];
+  if (!validator(value))
+    throw new Error(`Invalid ${kind} output: ${ajv.errorsText(validator.errors)}`);
+  return dropNulls(value);
+}
+
+// One place selects the output contract for every provider request: the schema
+// handed to the CLI, attempt validation (including DeepSeek regeneration) and
+// the public provider wrapper.
+export function contractFor(
+  request: Pick<ProviderRequest, "kind" | "role" | "station" | "config">,
+  probe = false,
+): { schema: unknown; validate: (value: unknown) => unknown } {
+  if (isProductKind(request.kind)) {
+    const kind = request.kind;
+    return { schema: productSchemas[kind], validate: (value) => validateProductOutput(kind, value) };
+  }
+  if (request.kind === "proposal") return { schema: fileProposalSchema, validate: validateFileProposal };
+  if (request.kind === "discovery" || request.kind === "specialist")
+    return { schema: discoverySchema, validate: validateDiscoveryOutput };
+  if (request.role === "author") {
+    const station = probe ? undefined : request.station;
+    return {
+      schema: authorSchemaForStation(station, request.config.provider),
+      validate: (value) => validateAuthorOutput(value, station),
+    };
+  }
+  return { schema: reviewSchema, validate: validateReviewOutput };
+}
 export function validateFileProposal(value: unknown): FileProposal {
   if (!fileProposalValidator(value))
     throw new Error(`Invalid file proposal: ${ajv.errorsText(fileProposalValidator.errors)}`);
@@ -358,17 +472,8 @@ async function invokeProviderAttempt(
   outputTokens?: number,
 ): Promise<unknown> {
   mkdirSync(request.runDir, { recursive: true });
-  const authorOutputSchema = authorSchemaForStation(
-    probe ? undefined : request.station,
-    request.config.provider,
-  );
-  const schema =
-    request.kind === "proposal" ? fileProposalSchema
-    : request.kind === "discovery" || request.kind === "specialist"
-      ? discoverySchema
-      : request.role === "author"
-        ? authorOutputSchema
-        : reviewSchema;
+  const contract = contractFor(request, probe);
+  const schema = contract.schema;
   const schemaFile = path.join(request.runDir, `${request.role}-schema.json`);
   const answerFile = path.join(request.runDir, `${request.role}-answer.json`);
   writeFileSync(schemaFile, JSON.stringify(schema));
@@ -387,11 +492,11 @@ async function invokeProviderAttempt(
       request.config.executable,
       request.config.windowsSandbox,
     );
-  if (probe && request.config.provider === "codex")
+  if ((probe || request.isolated) && request.config.provider === "codex")
     invocation.args.push("--skip-git-repo-check");
   if (request.config.provider === "codex" && request.codexReasoningEffort)
     invocation.args.push("-c", `model_reasoning_effort=${JSON.stringify(request.codexReasoningEffort)}`);
-  const noTools = probe || request.noTools === true || request.station === "intent";
+  const noTools = probe || request.isolated === true || request.noTools === true || request.station === "intent";
   if (noTools) {
     if (request.config.provider === "claude")
       invocation.args[invocation.args.indexOf("--tools") + 1] = "";
@@ -579,11 +684,7 @@ async function invokeProviderAttempt(
       output = final
         ? JSON.parse(final.text)
         : parseProviderOutput(request.config.provider, raw);
-      if (request.kind === "proposal") validateFileProposal(output);
-      else if (request.kind === "discovery" || request.kind === "specialist") validateDiscoveryOutput(output);
-      else if (request.role === "author")
-        validateAuthorOutput(output, probe ? undefined : request.station);
-      else validateReviewOutput(output);
+      output = contract.validate(output);
     } catch (error) {
       if (final)
         throw new DeepSeekContractError(
@@ -610,10 +711,21 @@ async function invokeProviderAttempt(
     request.onMetrics?.(metrics);
   }
 }
+// Isolated requests (product verifiers) must match their stated contract:
+// tool-free, no session reuse, and an empty scratch directory without
+// inherited repository instructions.
+export function assertIsolated(request: Pick<ProviderRequest, "isolated" | "session" | "noTools" | "cwd">): void {
+  if (!request.isolated) return;
+  if (request.session) throw new Error("Isolated provider requests cannot reuse sessions.");
+  if (request.noTools !== true) throw new Error("Isolated provider requests must be tool-free.");
+  if (readdirSync(request.cwd).length)
+    throw new Error("Isolated provider requests must run in an empty scratch directory.");
+}
 async function invokeProvider(
   request: ProviderRequest,
   probe = false,
 ): Promise<unknown> {
+  assertIsolated(request);
   const deadline = Date.now() + request.timeoutMs;
   const metrics: ProviderMetrics[] = [];
   const tracked = { ...request, onMetrics: (value: ProviderMetrics) => {
@@ -688,17 +800,12 @@ async function invokeProvider(
 }
 export const cliProvider: Provider = async (request) => {
   const output = await invokeProvider(request);
-  return request.kind === "proposal" ? validateFileProposal(output)
-    : request.kind === "discovery" || request.kind === "specialist"
-    ? validateDiscoveryOutput(output)
-    : request.role === "author"
-      ? validateAuthorOutput(output, request.station)
-      : validateReviewOutput(output);
+  return contractFor(request).validate(output);
 };
 // Existing integrations can retain this name while migrating to local providers.
 export const hostedProvider = cliProvider;
 
-export type ProbeContract = "author" | "review" | "discovery" | "proposal";
+export type ProbeContract = "author" | "review" | "discovery" | "proposal" | "product-answer" | "product-support";
 
 export async function probeProvider(
   config: RoleConfig,
@@ -719,13 +826,16 @@ export async function probeProvider(
       : contract === "discovery"
         ? { summary, evidence: [], unresolved: [] }
         : contract === "proposal" ? { summary, questions: [], files: [] }
-          : { summary, findings: [] };
+          : contract === "product-answer" ? { answers: [] }
+            : contract === "product-support" ? { claims: [], coverage: "complete", reason: summary }
+              : { summary, findings: [] };
   try {
     const output = await invokeProvider(
       {
-        station: contract === "discovery" ? "plan" : contract === "proposal" ? "unit-tests" : "intent",
-        role: contract === "review" ? "review" : "author",
-        ...(contract === "discovery" || contract === "proposal" ? { kind: contract } : {}),
+        station: contract === "discovery" ? "plan" : contract === "proposal" ? "unit-tests"
+          : contract.startsWith("product-") ? "spec" : "intent",
+        role: contract === "review" || contract === "product-support" ? "review" : "author",
+        ...(contract !== "author" && contract !== "review" ? { kind: contract } : {}),
         config, cwd, runDir, timeoutMs, signal,
         prompt: `This is a model availability check. Do not use tools or read files. Return only the JSON object ${JSON.stringify(expected)}.`,
       },

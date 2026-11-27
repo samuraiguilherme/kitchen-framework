@@ -174,6 +174,46 @@ station clears the current preparation registration while retaining its artifact
 
 Implementation proposals that rewrite approved unit tests are rejected before any proposed file is written. To revise accepted tests, return to `unit-tests` with `--feedback "AC-2: <requirement-based reason>"`, run any enabled independent review and accept again. Revised tests run at the original base; the original checkpoint stays recorded and revision commits are listed separately. Implementation and verification must run again.
 
+## Product agent (opt-in)
+
+The product agent answers the questions station authors raise, on behalf of the product owner, so a feature can move forward without a person answering every question. It answers only from a committed product brief and recorded decisions. Anything it cannot support goes to a human as usual. Station approvals stay human. The design and later phases (evaluation, shadow verdicts, autonomous approval, autopilot) are in [docs/design/product-agent.md](docs/design/product-agent.md).
+
+Set it up once per project:
+
+```powershell
+kitchen product init
+# Fill in docs/product/ (vision, rules, scope, policy.json), commit it to your base branch.
+```
+
+Then enable it in `kitchen.config.json` and run `kitchen doctor`, which validates the brief at the base and probes the product contracts:
+
+```json
+{ "product": { "enabled": true } }
+```
+
+Optional settings: `author` and `verifier` roles (they default to `providers.author` and `providers.review`), `maxQuestionRounds` (default 3) and `storeLockTimeoutMs` (default 30000).
+
+How it works:
+
+- `kitchen start` pins a snapshot of `docs/product/` from the base commit. The agent never reads the brief from the mutable worktree. Plans cannot include `docs/product/**` (or the policy's `authorityPaths`) in their scope, and any change to those paths in the candidate fails the station.
+- When an author asks questions, the agent answers each one as claims with verbatim quotes. The runner checks every quote against the cited lines. A tool-free verifier in an empty scratch directory checks that the quotes support the claims. A second verifier reads the whole policy and brief for contradictions or omitted exceptions. Inference and assumptions are allowed only where `policy.json` permits them. Repository code can only support claims about current behavior. Accepted answers are recorded as product turns, and the author runs again.
+- Questions on `humanOnly` topics, unknown topics, conflicting decisions, and anything that fails validation are escalated. An interactive `run` asks you; otherwise the station pauses at `awaiting-input` and lists the escalated questions with the reason. Your answers are recorded as feature-scoped human decisions.
+- After each authoring pass the agent lists the product decisions the candidate itself makes and checks them the same way. Problems appear as advisory findings for the human approver.
+- Decisions live in `.kitchen/product/decisions.jsonl`, shared across features. Agent decisions never apply outside their feature. Human decisions apply to their own feature unless you generalize them. Retracting or superseding a decision makes the stations that relied on it stale, and a relevant new decision blocks approval until the station is rerun.
+- Every product step is written to `.kitchen/features/<feature>/events.jsonl` first. An interrupted run resumes without re-asking the author or duplicating decisions.
+
+Managing decisions:
+
+```powershell
+kitchen product decisions --feature completion-notifications
+kitchen product generalize LD-4 --topics copy --actor your-name
+kitchen product retract LD-7 --reason "Superseded by new pricing" --actor your-name
+kitchen product promote LD-4 --actor your-name
+kitchen product adopt completion-notifications --ref origin/main --actor your-name
+```
+
+`promote` appends the decision to `docs/product/decisions.md` for you to review and commit. `adopt` pins a newer brief for a feature that is already running. Stations that relied on the old authority become stale.
+
 ## Configure providers and package checks
 
 Claude can author every execution station, including unit tests, implementation

@@ -8,6 +8,7 @@
     "timeoutMs": 600000
   },
   "discovery": { "enabled": false },
+  "product": { "enabled": false, "maxQuestionRounds": 3 },
   "stations": {},
   "profiles": {
     "unit": {

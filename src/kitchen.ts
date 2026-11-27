@@ -23,7 +23,10 @@ import {
   stationOrder,
   validateFeature,
 } from "./domain.ts";
-import { baseBranch, loadConfig, proposalGroupsFor } from "./config.ts";
+import { baseBranch, loadConfig, productEnabled, proposalGroupsFor } from "./config.ts";
+import { ProductRuntime } from "./product-runtime.ts";
+import { matchesAny } from "./product-authority.ts";
+import type { CandidateFile } from "./product-agent.ts";
 import { approvalFingerprint } from "./approval-fingerprint.ts";
 import { checkDeepSeekPins, checkDeepSeekModel } from "./deepseek.ts";
 import { executeChecks, validateCheckPlan } from "./checks.ts";
@@ -107,6 +110,7 @@ export class Kitchen {
   private readonly provider: Provider;
   private readonly github: GitHubGateway;
   private readonly allowFixtureRemote: boolean;
+  readonly product: ProductRuntime;
   constructor(options: {
     root: string;
     provider?: Provider;
@@ -117,6 +121,21 @@ export class Kitchen {
     this.provider = options.provider ?? cliProvider;
     this.github = options.github ?? new GitHub();
     this.allowFixtureRemote = Boolean(options.github);
+    this.product = new ProductRuntime(this.root, this.storage, this.provider);
+  }
+  // Every locked operation first reconciles product events for
+  // product-active features, so interrupted writes are completed before work.
+  private locked<T>(feature: string, action: () => Promise<T>): Promise<T> {
+    return this.storage.lock(feature, async () => {
+      if (existsSync(this.storage.file(feature))) {
+        const state = this.storage.read(feature);
+        if (this.product.active(state)) {
+          await this.product.reconcile(state);
+          this.storage.save(state);
+        }
+      }
+      return action();
+    });
   }
   private document(state: FeatureState, name: string): string {
     return `docs/features/${state.feature}/${name}.md`;
@@ -246,6 +265,7 @@ export class Kitchen {
           ? state.preparation
           : undefined,
         preview: station === "publish" ? this.previewBody(state) : null,
+        product: this.product.fingerprintInput(record),
       },
       record?.approval?.fingerprint ?? record?.reviewFingerprint,
     );
@@ -273,6 +293,12 @@ export class Kitchen {
       } else if (record.status === "stale") stale = true;
       else if (stale && record.status === "awaiting-approval")
         record.status = "stale";
+      else if (
+        record.status === "awaiting-approval" &&
+        record.productContext &&
+        record.reviewFingerprint !== (await this.fingerprint(state, station))
+      )
+        record.status = "stale";
     }
     return state;
   }
@@ -291,7 +317,7 @@ export class Kitchen {
       !/^https:\/\/github\.com\/[^/]+\/[^/]+\/issues\/\d+$/.test(options.issue)
     )
       throw new Error("Issue must be a GitHub issue URL.");
-    return this.storage.lock(feature, async () => {
+    return this.locked(feature, async () => {
       if (existsSync(this.storage.file(feature))) return this.status(feature);
       const config = loadConfig(this.root);
       const baseCommit = await git(
@@ -305,6 +331,10 @@ export class Kitchen {
         ".kitchen/probe"
       )
         throw new Error(".kitchen/ must be Git-ignored before starting.");
+      // An invalid product policy fails before any worktree is created.
+      const authority = productEnabled(config)
+        ? await this.product.snapshot(feature, baseCommit, "kitchen start")
+        : undefined;
       const worktree = await createWorktree(this.root, feature, baseCommit);
       const state: FeatureState = {
         version: 1,
@@ -323,6 +353,7 @@ export class Kitchen {
           },
         ],
       };
+      if (authority !== undefined) this.product.start(state, authority, "kitchen start");
       this.storage.save(state);
       return state;
     });
@@ -459,11 +490,14 @@ export class Kitchen {
       state.worktree,
       state.stations[station]?.artifactFiles ?? [],
     );
+    const productPrompt = this.product.active(state, config)
+      ? this.product.promptFor(state, station, state.stations[station]!, role, suffix)
+      : undefined;
     const fullPrompt = stationPrompt(
-      state,
+      productPrompt?.state ?? state,
       station,
       role,
-      context,
+      context + (productPrompt?.context ?? ""),
       options.feedback,
       config.stations[station]?.reviewEnabled,
       compactDeepSeek(roleConfig),
@@ -593,7 +627,7 @@ export class Kitchen {
     request: PreparationInput,
     options: Pick<RunOptions, "signal" | "onProgress"> = {},
   ): Promise<FeatureState> {
-    return this.storage.lock(feature, async () => {
+    return this.locked(feature, async () => {
       const state = await this.status(feature);
       this.requirePrevious(state, "unit-tests");
       if (state.pr)
@@ -630,7 +664,7 @@ export class Kitchen {
   ): Promise<FeatureState> {
     if (!stationOrder.includes(station) || station === "publish")
       throw new Error("Use publish --preview for the publish station.");
-    return this.storage.lock(feature, async () => {
+    return this.locked(feature, async () => {
       const started = performance.now();
       const metrics = runMetrics();
       const ask = options.ask;
@@ -675,7 +709,13 @@ export class Kitchen {
           "Revising accepted tests requires a human explanation referencing the affected AC-n requirement.",
         );
       const pending = state.stations[station];
-      if (
+      const productActive = this.product.active(state);
+      // A new epoch (changed inputs or new feedback) comes first, so a resume
+      // never re-asks questions from inputs that no longer apply.
+      if (productActive) this.product.beginRun(state, station, options.feedback);
+      if (productActive) {
+        if (await this.productResume(state, station, pending, options)) return state;
+      } else if (
         pending?.status === "awaiting-input" &&
         pending.output &&
         pending.output.questions.length &&
@@ -775,8 +815,15 @@ export class Kitchen {
             options.onProgress,
           );
         }
+        if (productActive) this.product.advanceRound(state, station);
         let output = validateAuthorOutput(await call("author"), station);
-        if (output.questions.length) {
+        if (output.questions.length && productActive) {
+          metrics.firstActionableMs ??=
+            performance.now() - started - metrics.humanWaitMs;
+          const resolved = await this.productQuestions(state, station, record, output, call, runDir, options);
+          if (!resolved) return state;
+          output = resolved;
+        } else if (output.questions.length) {
           metrics.firstActionableMs ??=
             performance.now() - started - metrics.humanWaitMs;
           // Questions take precedence over bundled proposals. Only a fresh
@@ -831,6 +878,16 @@ export class Kitchen {
           () => this.applyOutput(state, station, output, record),
           options.onProgress,
         );
+        if (productActive && station !== "verify") {
+          const candidate = await this.productCandidate(state, station, record);
+          await timed(
+            metrics,
+            "product decisions",
+            () => this.product.assessCandidate(state, station, record, candidate, path.join(runDir, "product"), options),
+            options.onProgress,
+          );
+          this.storage.save(state);
+        }
         let checkedSource: string | undefined;
         if (station === "unit-tests") {
           await timed(
@@ -938,6 +995,129 @@ export class Kitchen {
       }
     });
   }
+  // Product-active resume: answer recorded questions without calling the
+  // author, then ask a human about escalations (or pause for them).
+  private async productResume(
+    state: FeatureState,
+    station: Station,
+    pending: StationRecord | undefined,
+    options: RunOptions,
+  ): Promise<boolean> {
+    if (options.feedback?.trim()) return false;
+    const save = () => this.storage.save(state);
+    const runDir = path.join(this.storage.directory(state.feature), "runs", pending?.runId ?? "resume", `product-resume-${Date.now()}`);
+    await this.product.answerPending(state, station, runDir, options, save);
+    const escalated = this.product.escalated(state, station);
+    if (!escalated.length) return false;
+    if (!options.ask) {
+      if (pending) {
+        pending.status = "awaiting-input";
+        pending.output = { ...(pending.output ?? blank), questions: escalated.map(({ id, text }) => ({ id, text })) };
+        pending.escalations = escalated.map((q) => ({ questionKey: q.key, text: q.text, reason: q.escalation ?? "" }));
+      }
+      save();
+      return true;
+    }
+    for (const question of escalated) {
+      const answer = await options.ask(`${question.text}\n(The product agent escalated this: ${question.escalation ?? "needs a human"})`);
+      if (!answer.trim()) throw new Error("A guided question was left unanswered.");
+      await this.product.recordHumanAnswer(state, station, question, answer, "operator", save);
+    }
+    return false;
+  }
+  // Product-active question rounds: record, answer, escalate, re-author,
+  // bounded by product.maxQuestionRounds. Returns undefined when paused.
+  private async productQuestions(
+    state: FeatureState,
+    station: Station,
+    record: StationRecord,
+    first: AuthorOutput,
+    call: (role: "author" | "review", suffix?: string) => Promise<unknown>,
+    runDir: string,
+    options: RunOptions,
+  ): Promise<AuthorOutput | undefined> {
+    const save = () => this.storage.save(state);
+    const limit = loadConfig(this.root).product?.maxQuestionRounds ?? 3;
+    let output = first;
+    for (;;) {
+      const round = this.product.stationState(state, station).round;
+      this.product.recordQuestions(state, station, output.questions, record.runId);
+      save();
+      await this.product.answerPending(state, station, path.join(runDir, `round-${round}`), options, save);
+      const escalated = this.product.escalated(state, station);
+      if (escalated.length && options.ask) {
+        for (const question of escalated) {
+          const answer = await options.ask(`${question.text}\n(The product agent escalated this: ${question.escalation ?? "needs a human"})`);
+          if (!answer.trim()) throw new Error("A guided question was left unanswered.");
+          await this.product.recordHumanAnswer(state, station, question, answer, "operator", save);
+        }
+      } else if (escalated.length) {
+        record.status = "awaiting-input";
+        record.output = { ...output, questions: escalated.map(({ id, text }) => ({ id, text })) };
+        record.escalations = escalated.map((q) => ({ questionKey: q.key, text: q.text, reason: q.escalation ?? "" }));
+        save();
+        return undefined;
+      }
+      const used = this.product.roundsUsed(state, station);
+      this.product.advanceRound(state, station);
+      output = validateAuthorOutput(await call("author", `-round-${round + 1}`), station);
+      if (!output.questions.length) return output;
+      if (used >= limit) {
+        const next = this.product.recordQuestions(state, station, output.questions, record.runId);
+        this.product.escalateAll(state, station, next, `The author still has questions after ${limit} rounds.`);
+        record.status = "awaiting-input";
+        record.output = { ...output, questions: next.map(({ id, text }) => ({ id, text })) };
+        record.escalations = next.map((q) => ({ questionKey: q.key, text: q.text, reason: "round limit" }));
+        save();
+        return undefined;
+      }
+    }
+  }
+  // The candidate the product agent reads for decisions: the document for
+  // document stations, otherwise the diff of accepted scope against the base.
+  private async productCandidate(state: FeatureState, station: Station, record: StationRecord): Promise<CandidateFile[]> {
+    if (docs.includes(station))
+      return record.artifactFiles.map((file) => ({
+        path: file,
+        content: existsSync(safePath(state.worktree, file)) ? readFileSync(safePath(state.worktree, file), "utf8") : "",
+      }));
+    const paths = this.contracts(state).allowedPaths;
+    if (!paths.length) return [];
+    const diff = await git(state.worktree, "diff", state.baseCommit, "--", ...paths);
+    const untracked = (await git(state.worktree, "ls-files", "--others", "--exclude-standard", "-z", "--", ...paths))
+      .split("\0").filter(Boolean)
+      .map((file) => `NEW FILE ${file}\n${readFileSync(safePath(state.worktree, file), "utf8")}`);
+    return [{ path: "CANDIDATE.diff", content: [diff, ...untracked].filter(Boolean).join("\n") }];
+  }
+  async adopt(feature: string, ref: string, actor: string): Promise<{ state: FeatureState; staled: string[] }> {
+    if (!actor.trim()) throw new Error("Adopting a product authority requires --actor.");
+    return this.locked(feature, async () => {
+      const state = await this.status(feature);
+      if (!productEnabled(loadConfig(this.root)))
+        throw new Error("Enable product support (product.enabled) before adopting an authority.");
+      const staled = await this.product.adopt(state, ref, actor);
+      this.storage.save(state);
+      return { state: await this.refresh(state), staled };
+    });
+  }
+  // Answers pending questions with the product agent without calling the author.
+  async productAsk(feature: string, station: Station, options: Pick<RunOptions, "signal" | "onProgress"> = {}): Promise<FeatureState> {
+    return this.locked(feature, async () => {
+      const state = await this.status(feature);
+      if (!this.product.active(state)) throw new Error("This feature is not product-active (enable product support and pin an authority).");
+      const record = state.stations[station];
+      const save = () => this.storage.save(state);
+      const runDir = path.join(this.storage.directory(feature), "runs", record?.runId ?? "ask", `product-ask-${Date.now()}`);
+      await this.product.answerPending(state, station, runDir, options, save);
+      const escalated = this.product.escalated(state, station);
+      if (record?.status === "awaiting-input") {
+        record.output = { ...(record.output ?? blank), questions: escalated.map(({ id, text }) => ({ id, text })) };
+        record.escalations = escalated.map((q) => ({ questionKey: q.key, text: q.text, reason: q.escalation ?? "" }));
+      }
+      save();
+      return state;
+    });
+  }
   private async applyOutput(
     state: FeatureState,
     station: Station,
@@ -954,6 +1134,14 @@ export class Kitchen {
         if (!output.allowedPaths.length)
           throw new Error("Plan requires explicit file scope.");
         for (const file of output.allowedPaths) safePath(state.worktree, file);
+        if (this.product.active(state)) {
+          const globs = this.product.globs(state);
+          const blocked = output.allowedPaths.filter((file) => matchesAny(file, globs));
+          if (blocked.length)
+            throw new Error(
+              `The plan cannot include the protected product authority in its scope: ${blocked.join(", ")}.`,
+            );
+        }
         document +=
           manifestHeading +
           "```json\n" +
@@ -1254,90 +1442,105 @@ export class Kitchen {
     station: Station,
     options: ApproveOptions,
   ): Promise<FeatureState> {
-    return this.storage.lock(feature, async () => {
+    return this.locked(feature, async () => {
       const state = await this.status(feature);
-      this.requirePrevious(state, station);
-      if (
-        ["unit-tests", "implementation", "verify", "publish"].includes(station)
-      )
-        readPreparation(this.root, state, loadConfig(this.root));
-      const record = requireAwaitingApproval(state, station);
-      await checkDeepSeekPins(loadConfig(this.root), station);
-      if (!options.actor.trim())
-        throw new Error("Explicit human approver required.");
-      const fingerprint = await this.fingerprint(state, station);
-      if (record.reviewFingerprint !== fingerprint)
-        throw new Error(
-          "Artifact or inputs changed since validation. Rerun the station before approval.",
-        );
-      const resolutions = options.resolutions ?? {};
-      for (const id of Object.keys(resolutions))
-        if (!record.findings.some((f) => f.id === id))
-          throw new Error(`Unknown finding resolution ${id}`);
-      if (!gateReady(record.findings, record.checks, resolutions))
-        throw new Error(
-          "Unresolved blocking findings, required failures, or missing evidence prevent approval.",
-        );
-      if (
-        station !== "unit-tests" &&
-        record.checks.some((c) => c.status === "expected-red")
-      )
-        throw new Error("RED never counts as passing final verification.");
-      if (station === "test-plan") {
-        const contract = this.contracts(state);
-        if (
-          validateCheckPlan(
-            acceptanceIds(this.readDocument(state, "spec")),
-            contract.checks,
-            loadConfig(this.root).profiles,
-            contract.unitTestFiles,
-          ).length
-        )
-          throw new Error("Invalid executable test plan cannot be waived.");
-      }
-      if (docs.includes(station))
-        record.commit = await commitFiles(
-          state.worktree,
-          record.artifactFiles,
-          `docs(${feature}): approve ${station}`,
-        );
-      if (station === "unit-tests") {
-        const contract = this.contracts(state);
-        const checkpoint = await commitFiles(
-          state.worktree,
-          [
-            ...docs.map((s) => this.document(state, s)),
-            ...contract.unitTestFiles,
-            ...(!state.testsFirstCommit ? contract.scaffoldFiles : []),
-            ...Object.keys(
-              preparationContents(this.root, state, loadConfig(this.root)),
-            ),
-          ],
-          state.testsFirstCommit
-            ? `test(${feature}): approved requirement-based test revision`
-            : `test(${feature}): approved unit tests before feature implementation`,
-        );
-        if (state.testsFirstCommit)
-          state.testRevisionCommits = [
-            ...(state.testRevisionCommits ?? []),
-            checkpoint,
-          ];
-        else state.testsFirstCommit = checkpoint;
-        state.testHashes = Object.fromEntries(
-          contract.unitTestFiles.map((f) => [f, digest(state.worktree, [f])]),
-        );
-      }
-      record.approval = {
-        actor: options.actor,
-        at: now(),
-        fingerprint,
-        resolutions,
-        reviewMinutes: options.reviewMinutes,
-      };
-      record.status = "approved";
-      this.storage.save(state);
-      return state;
+      if (!this.product.active(state)) return this.approveLocked(state, feature, station, options);
+      // Feature lock, then store lock: no other feature can change the
+      // shared decisions between the view check and the approval.
+      return this.product.store().withLock(async () => {
+        const record = state.stations[station];
+        if (record?.status === "awaiting-approval") await this.product.assertViewCurrent(state, station, record);
+        return this.approveLocked(state, feature, station, options);
+      });
     });
+  }
+  private async approveLocked(
+    state: FeatureState,
+    feature: string,
+    station: Station,
+    options: ApproveOptions,
+  ): Promise<FeatureState> {
+    this.requirePrevious(state, station);
+    if (
+      ["unit-tests", "implementation", "verify", "publish"].includes(station)
+    )
+      readPreparation(this.root, state, loadConfig(this.root));
+    const record = requireAwaitingApproval(state, station);
+    await checkDeepSeekPins(loadConfig(this.root), station);
+    if (!options.actor.trim())
+      throw new Error("Explicit human approver required.");
+    const fingerprint = await this.fingerprint(state, station);
+    if (record.reviewFingerprint !== fingerprint)
+      throw new Error(
+        "Artifact or inputs changed since validation. Rerun the station before approval.",
+      );
+    const resolutions = options.resolutions ?? {};
+    for (const id of Object.keys(resolutions))
+      if (!record.findings.some((f) => f.id === id))
+        throw new Error(`Unknown finding resolution ${id}`);
+    if (!gateReady(record.findings, record.checks, resolutions))
+      throw new Error(
+        "Unresolved blocking findings, required failures, or missing evidence prevent approval.",
+      );
+    if (
+      station !== "unit-tests" &&
+      record.checks.some((c) => c.status === "expected-red")
+    )
+      throw new Error("RED never counts as passing final verification.");
+    if (station === "test-plan") {
+      const contract = this.contracts(state);
+      if (
+        validateCheckPlan(
+          acceptanceIds(this.readDocument(state, "spec")),
+          contract.checks,
+          loadConfig(this.root).profiles,
+          contract.unitTestFiles,
+        ).length
+      )
+        throw new Error("Invalid executable test plan cannot be waived.");
+    }
+    if (docs.includes(station))
+      record.commit = await commitFiles(
+        state.worktree,
+        record.artifactFiles,
+        `docs(${feature}): approve ${station}`,
+      );
+    if (station === "unit-tests") {
+      const contract = this.contracts(state);
+      const checkpoint = await commitFiles(
+        state.worktree,
+        [
+          ...docs.map((s) => this.document(state, s)),
+          ...contract.unitTestFiles,
+          ...(!state.testsFirstCommit ? contract.scaffoldFiles : []),
+          ...Object.keys(
+            preparationContents(this.root, state, loadConfig(this.root)),
+          ),
+        ],
+        state.testsFirstCommit
+          ? `test(${feature}): approved requirement-based test revision`
+          : `test(${feature}): approved unit tests before feature implementation`,
+      );
+      if (state.testsFirstCommit)
+        state.testRevisionCommits = [
+          ...(state.testRevisionCommits ?? []),
+          checkpoint,
+        ];
+      else state.testsFirstCommit = checkpoint;
+      state.testHashes = Object.fromEntries(
+        contract.unitTestFiles.map((f) => [f, digest(state.worktree, [f])]),
+      );
+    }
+    record.approval = {
+      actor: options.actor,
+      at: now(),
+      fingerprint,
+      resolutions,
+      reviewMinutes: options.reviewMinutes,
+    };
+    record.status = "approved";
+    this.storage.save(state);
+    return state;
   }
   private async renderReport(
     state: FeatureState,
@@ -1391,7 +1594,8 @@ export class Kitchen {
           `- [${f.blocking ? "blocking" : "advisory"}] ${f.id} / ${f.rule}: ${f.evidence}. Consequence: ${f.consequence}. Resolution: ${f.resolution}.`,
         );
     }
-    lines.push("", "## Human observations and decisions", "");
+    lines.push("", ...this.product.reportLines(state));
+    lines.push("## Human observations and decisions", "");
     for (const [station, record] of Object.entries(state.stations)) {
       if (record!.approval)
         lines.push(
@@ -1566,7 +1770,7 @@ export class Kitchen {
     url?: string;
     previewFile?: string;
   }> {
-    return this.storage.lock(feature, async () => {
+    return this.locked(feature, async () => {
       const state = await this.status(feature);
       this.requirePrevious(state, "publish");
       if (!options.preview && state.pr)

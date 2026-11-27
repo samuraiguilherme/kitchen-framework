@@ -45,7 +45,9 @@ async function fakeProcess(options: ProcessOptions): Promise<ProcessResult> {
   if (isProbe(options)) {
     const schemaIndex = options.args.indexOf("--output-schema");
     const schema = JSON.parse(schemaIndex >= 0 ? readFileSync(options.args[schemaIndex + 1]!, "utf8") : options.args[options.args.indexOf("--json-schema") + 1]!);
-    const output = schema.properties.document ? authorProbe : schema.properties.questions
+    const output = schema.properties.answers ? { answers: [] }
+      : schema.properties.coverage ? { claims: [], coverage: "complete", reason: "Kitchen model probe OK" }
+      : schema.properties.document ? authorProbe : schema.properties.questions
       ? { summary: "Kitchen model probe OK", questions: [], files: [] } : schema.properties.evidence
       ? { summary: "Kitchen model probe OK", evidence: [], unresolved: [] }
       : { summary: "Kitchen model probe OK", findings: [] };
@@ -90,6 +92,28 @@ afterEach(() => {
 });
 
 describe("live model readiness diagnostics", () => {
+  it("checks the product brief at the base, lock support and product contracts when enabled", async () => {
+    config({ product: { enabled: true, verifier: { provider: "codex", model: "verifier-x" } } });
+    const results = await doctor(root);
+    // The mocked git returns no policy at the base, so the required brief check fails.
+    expect(results.find(check => check.id === "product-brief")).toMatchObject({
+      required: true, status: "failed", reason: expect.stringContaining("kitchen product init"),
+    });
+    expect(results.find(check => check.id === "product-locks")).toMatchObject({ required: true, status: "passed" });
+    const schemas = probes().map(probe => {
+      const index = probe.args.indexOf("--output-schema");
+      return JSON.parse(readFileSync(probe.args[index + 1]!, "utf8"));
+    });
+    expect(schemas.some(schema => schema.properties.answers)).toBe(true);
+    expect(schemas.some(schema => schema.properties.coverage)).toBe(true);
+    expect(results.filter(check => /-model-/.test(check.id)).every(check => check.status === "passed")).toBe(true);
+  });
+
+  it("adds no product checks while product support is off", async () => {
+    const results = await doctor(root);
+    expect(results.some(check => check.id.startsWith("product-"))).toBe(false);
+  });
+
   it("reports Kindi readiness and probes through DSH without Ollama metadata", async () => {
     config({ providers: { author: { provider: "deepseek", model: "bonsai2-9b", dsh: {
       backend: "kindi", version: "0.2.2-alpha.3", baseURL: "http://127.0.0.1:8093/v1",

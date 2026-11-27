@@ -1,3 +1,9 @@
+import type {
+  ProductAuthority,
+  ProductConfig,
+  ProductFeatureState,
+  ProductRecordContext,
+} from "./product-types.ts";
 export type Station =
   | "intent"
   | "spec"
@@ -209,6 +215,7 @@ export interface Config {
   >;
   profiles: Record<string, Profile>;
   discovery?: { enabled?: boolean; author?: RoleConfig };
+  product?: ProductConfig;
 }
 export interface Approval {
   actor: string;
@@ -239,6 +246,9 @@ export interface StationRecord {
   approval?: Approval;
   error?: string;
   metrics?: RunMetrics;
+  // Present only on records created while the feature is product-active.
+  productContext?: ProductRecordContext;
+  escalations?: Array<{ questionKey: string; text: string; reason: string }>;
 }
 export interface AuthorSession {
   id: string;
@@ -255,12 +265,7 @@ export interface FeatureState {
   branch: string;
   worktree: string;
   stations: Partial<Record<Station, StationRecord>>;
-  conversation: Array<{
-    role: "operator" | "model";
-    station: Station;
-    text: string;
-    at: string;
-  }>;
+  conversation: ConversationEntry[];
   testsFirstCommit?: string;
   testRevisionCommits?: string[];
   testHashes?: Record<string, string>;
@@ -272,12 +277,28 @@ export interface FeatureState {
     status: "passed" | "failed";
   };
   pr?: string;
+  // undefined: started before product support; null: no brief at the base.
+  authority?: ProductAuthority | null;
+  product?: ProductFeatureState;
   discovery?: {
     codeFingerprint: string;
     specFingerprint?: string;
     policyFingerprint: string;
     results: DiscoveryResult[];
   };
+}
+export interface ConversationEntry {
+  role: "operator" | "model" | "product";
+  station: Station;
+  text: string;
+  at: string;
+  // Typed provenance. Entries without kind are legacy operator/model turns.
+  kind?: "question" | "answer" | "feedback";
+  actor?: string;
+  questionKey?: string;
+  decisionId?: string;
+  originRunId?: string;
+  round?: number;
 }
 export interface ProviderRequest {
   station: Station;
@@ -289,7 +310,18 @@ export interface ProviderRequest {
   timeoutMs: number;
   signal?: AbortSignal;
   onProgress?: (message: string) => void;
-  kind?: "discovery" | "specialist" | "proposal";
+  kind?:
+    | "discovery"
+    | "specialist"
+    | "proposal"
+    | "product-answer"
+    | "product-extract"
+    | "product-assess"
+    | "product-support"
+    | "product-compliance";
+  // Isolated requests run tool-free in an empty scratch directory without
+  // inherited repository instructions or session reuse.
+  isolated?: boolean;
   noTools?: boolean;
   codexReasoningEffort?: "low" | "medium" | "high" | "xhigh";
   onMetrics?: (metrics: ProviderMetrics) => void;

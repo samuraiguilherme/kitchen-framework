@@ -1,0 +1,212 @@
+import type { RoleConfig, Station } from "./types.ts";
+
+// ---------------------------------------------------------------------------
+// Configuration (kitchen.config.json / kitchen.config.local.json, main checkout)
+
+export interface ProductConfig {
+  enabled?: boolean;
+  // Role for answering, extraction and assessment. Defaults to the global author.
+  author?: RoleConfig;
+  // Role for the support and compliance verifiers. Defaults to the global reviewer.
+  verifier?: RoleConfig;
+  maxQuestionRounds?: number;
+  storeLockTimeoutMs?: number;
+}
+
+// ---------------------------------------------------------------------------
+// Pinned authority (docs/product/policy.json and brief, read from git objects)
+
+export interface PolicyTopic {
+  id: string;
+  description: string;
+  parent?: string;
+}
+export interface HumanOnlyRule {
+  id: string;
+  kind: "topic" | "path" | "station" | "dependency";
+  match: string[];
+  reason: string;
+}
+export interface ProductPolicy {
+  version: 1;
+  topics: PolicyTopic[];
+  humanOnly: HumanOnlyRule[];
+  assumptions: {
+    inference: Array<{ topic: string; stations: Station[] }>;
+    assumable: Array<{ topic: string; stations: Station[]; reversibleOnly: true }>;
+  };
+  authorityPaths: string[];
+  approval: Partial<Record<Station, "human" | "shadow" | "product">>;
+  evaluation?: Record<string, unknown>;
+}
+
+export interface ProductAuthority {
+  id: string;
+  ref: string;
+  files: Record<string, string>;
+  policyFingerprint: string;
+  adoptedAt: string;
+  adoptedBy: string;
+}
+
+// ---------------------------------------------------------------------------
+// Claims (shared by answers and candidate assessments)
+
+export type QuoteSource = "policy" | "brief" | "decision" | "document" | "repo";
+export interface Quote {
+  source: QuoteSource;
+  path?: string;
+  decisionId?: string;
+  startLine: number;
+  endLine: number;
+  text: string;
+}
+export interface Claim {
+  id: string;
+  kind: "intent" | "current-behavior";
+  text: string;
+  derivation: "direct" | "inferred" | "assumption";
+  quotes: Quote[];
+  // Claim IDs, or quote:<index> for this claim's own quotes.
+  premises: string[];
+  reasoning?: string;
+  reversible?: boolean;
+}
+export type SupportLevel = "explicit" | "inferred" | "assumption";
+export interface AppliesTo {
+  topics: string[];
+  stations?: Station[];
+  global: boolean;
+}
+
+export interface ProductAnswer {
+  questionKey: string;
+  topic: string;
+  subject: string;
+  appliesTo: AppliesTo;
+  claims: Claim[];
+  conflicts: string[];
+  escalate: boolean;
+  reason: string;
+  confidence: "high" | "medium" | "low";
+}
+export interface ExtractedDecision {
+  ref: string;
+  topic: string;
+  subject: string;
+  statement: string;
+  location: { path: string; startLine: number; endLine: number; text: string };
+}
+export interface DecisionAssessment {
+  ref: string;
+  topic: string;
+  subject: string;
+  appliesTo: AppliesTo;
+  claims: Claim[];
+  conflicts: string[];
+}
+export interface SupportVerdict {
+  claims: Array<{ id: string; verdict: "entailed" | "partial" | "not-entailed"; reason: string }>;
+  coverage: "complete" | "incomplete";
+  reason: string;
+}
+export interface ComplianceVerdict {
+  verdict: "compliant" | "violation" | "uncertain";
+  refs: string[];
+  reason: string;
+}
+
+// ---------------------------------------------------------------------------
+// Shared decision store (.kitchen/product/decisions.jsonl)
+
+export interface DecisionEntry extends Record<string, unknown> {
+  seq: number;
+  id: string;
+  idempotencyKey: string;
+  op: "add" | "generalize" | "supersede" | "retract";
+  kind: "policy" | "human" | "agent";
+  scope: "feature" | "product";
+  appliesTo: AppliesTo;
+  feature: string;
+  station?: Station;
+  epoch?: number;
+  round?: number;
+  questionKey?: string;
+  topic: string;
+  subject: string;
+  question?: string;
+  answer: string;
+  claims: Claim[];
+  supportLevel?: SupportLevel;
+  derivedFrom: string[];
+  target?: string;
+  authorityId?: string;
+  actor: string;
+  at: string;
+}
+
+export type DecisionStatus = "active" | "superseded" | "retracted" | "obsolete";
+
+// ---------------------------------------------------------------------------
+// Feature state additions
+
+export interface ProductQuestion {
+  key: string;
+  ordinal: number;
+  id: string;
+  text: string;
+  epoch: number;
+  round: number;
+  status: "recorded" | "committed" | "escalated" | "answered-by-human";
+  decisionId?: string;
+  escalation?: string;
+  topic?: string;
+  subject?: string;
+}
+export interface ProductStationState {
+  epoch: number;
+  round: number;
+  questions: Record<string, ProductQuestion>;
+  // Topics this station has touched (questions, extraction); used for relevance.
+  topics: string[];
+  revisions: { count: number; items: Record<string, { verdictId: string; status: string; runId?: string }> };
+  lastInputs?: string;
+}
+export interface ProductFeatureState {
+  storeCursor: number;
+  stations: Partial<Record<Station, ProductStationState>>;
+}
+
+export interface ProductExposure {
+  authorityId: string;
+  storeSeq: number;
+  decisions: Array<{ id: string; contentHash: string; stateHash: string }>;
+  viewHash: string;
+}
+export interface ProductRecordContext {
+  authorityId: string;
+  policyFingerprint: string;
+  exposure: ProductExposure;
+  extractionHash?: string;
+  assessmentHash?: string;
+  provenance?: ProvenanceSpan[];
+}
+export interface ProvenanceSpan {
+  path: string;
+  startLine: number;
+  endLine: number;
+  level: SupportLevel | "unsupported";
+  sources: string[];
+}
+
+// ---------------------------------------------------------------------------
+// Feature events (.kitchen/features/<f>/events.jsonl)
+
+export interface FeatureEvent extends Record<string, unknown> {
+  eventId: string;
+  seq: number;
+  type: string;
+  key?: string;
+  station?: Station;
+  at: string;
+}

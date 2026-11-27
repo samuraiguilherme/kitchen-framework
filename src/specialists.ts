@@ -64,7 +64,7 @@ export async function runSpecialists(options: {
   const context = [
     `Original request: ${state.request}`,
     `Approved feature documents to read: ${JSON.stringify(documents)}`,
-    `Operator answers and feedback: ${JSON.stringify(state.conversation.filter(({ role }) => role === "operator").map(({ station, text }) => ({ station, text })))}`,
+    `Operator answers and feedback: ${JSON.stringify(state.conversation.filter(({ role }) => role !== "model").map(({ role, station, text }) => (role === "product" ? { role, station, text } : { station, text })))}`,
     `Repository instructions:\n${instructions(state.worktree, targetPaths(state, station !== "spec", station))}`,
     ...(station === "test-plan" ? [`Configured check profiles: ${JSON.stringify(config.profiles)}`] : []),
   ].join("\n");

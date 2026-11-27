@@ -1,8 +1,10 @@
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, linkSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
 import { fileURLToPath } from "node:url";
-import { loadConfig } from "./config.ts";
+import { loadConfig, productEnabled } from "./config.ts";
+import { policyPath, validatePolicy } from "./product-authority.ts";
+import { git } from "./git.ts";
 import { profileReadiness } from "./readiness.ts";
 import { discoveryAuthor } from "./discovery.ts";
 import { isProposalStation, isSpecialistStation, stationOrder } from "./domain.ts";
@@ -75,6 +77,12 @@ export async function doctor(
       addPair(roles.author ?? config.providers.author, `stations.${station}.specialistsEnabled`, "discovery");
     if (isProposalStation(station) && Object.values(roles?.proposalGroups ?? {}).some(groups => groups !== false))
       addPair(roles?.author ?? config.providers.author, `stations.${station}.proposalGroups`, "proposal");
+  }
+  if (productEnabled(config)) {
+    addPair(config.product?.author ?? config.providers.author,
+      config.product?.author ? "product.author" : "providers.author", "product-answer");
+    addPair(config.product?.verifier ?? config.providers.review,
+      config.product?.verifier ? "product.verifier" : "providers.review", "product-support");
   }
   if (config.discovery?.enabled)
     addPair(
@@ -468,11 +476,43 @@ export async function doctor(
           check.status = "failed";
           check.reason = `${label}; ${error instanceof Error ? error.message : String(error)}`;
         }
-        const role = contract === "review" ? "review" : "author";
+        const role = contract === "review" || contract === "product-support" ? "review" : "author";
         const evidence = path.join(probeDir, `${role}-process.json`);
         if (existsSync(evidence)) check.evidence = evidence;
       }
       results.push(check);
+    }
+  }
+  if (productEnabled(config)) {
+    // The authority is read from the base ref, never from the worktree.
+    let brief: CheckResult;
+    try {
+      const commit = await git(root, "rev-parse", "--verify", `${config.base}^{commit}`);
+      const policy = validatePolicy(JSON.parse(await git(root, "show", `${commit}:${policyPath}`)));
+      brief = {
+        id: "product-brief", required: true, status: "passed",
+        reason: `${policyPath} at ${config.base} is valid: ${policy.topics.length} topics, ${policy.humanOnly.length} human-only rules.`,
+      };
+    } catch (error) {
+      brief = {
+        id: "product-brief", required: true, status: "failed",
+        reason: `Product support is enabled but ${policyPath} is missing or invalid at ${config.base}: ${error instanceof Error ? error.message.split("\n")[0] : String(error)}. Run kitchen product init, edit and commit docs/product, or disable product.enabled.`,
+      };
+    }
+    results.push(brief);
+    const probe = path.join(root, ".kitchen", `doctor-link-${randomUUID()}`);
+    try {
+      mkdirSync(probe, { recursive: true });
+      writeFileSync(path.join(probe, "a"), "lock");
+      linkSync(path.join(probe, "a"), path.join(probe, "b"));
+      results.push({ id: "product-locks", required: true, status: "passed", reason: "Hard links are supported for Kitchen locks." });
+    } catch (error) {
+      results.push({
+        id: "product-locks", required: true, status: "failed",
+        reason: `Kitchen locks need hard links in ${path.join(root, ".kitchen")}: ${error instanceof Error ? error.message : String(error)}`,
+      });
+    } finally {
+      rmSync(probe, { recursive: true, force: true });
     }
   }
   results.push({

@@ -1,0 +1,33 @@
+{
+  "version": 1,
+  "topics": [
+    { "id": "users", "description": "Who the product serves and their roles" },
+    { "id": "permissions", "description": "Who may do what", "parent": "users" },
+    { "id": "behavior", "description": "What the product does and its business rules" },
+    { "id": "errors", "description": "Failure, recovery and edge-case outcomes", "parent": "behavior" },
+    { "id": "copy", "description": "User-facing wording" },
+    { "id": "data", "description": "Stored data, privacy and retention" },
+    { "id": "billing", "description": "Prices, plans, credits and payments" }
+  ],
+  "humanOnly": [
+    { "id": "HO-1", "kind": "topic", "match": ["billing"], "reason": "Pricing and payment decisions belong to the product owner." },
+    { "id": "HO-2", "kind": "topic", "match": ["data"], "reason": "Privacy and retention decisions need a human." },
+    { "id": "HO-3", "kind": "dependency", "match": ["*"], "reason": "New or changed dependencies need human review." },
+    { "id": "HO-4", "kind": "path", "match": ["**/migrations/**"], "reason": "Schema migrations need human review." }
+  ],
+  "assumptions": {
+    "inference": [{ "topic": "errors", "stations": ["spec"] }],
+    "assumable": [{ "topic": "copy", "stations": ["intent", "spec"], "reversibleOnly": true }]
+  },
+  "authorityPaths": [],
+  "approval": {
+    "intent": "human",
+    "spec": "human",
+    "plan": "human",
+    "test-plan": "human",
+    "unit-tests": "human",
+    "implementation": "human",
+    "verify": "human",
+    "publish": "human"
+  }
+}

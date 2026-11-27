@@ -9,11 +9,18 @@ import { initializeProject, projectRoot } from "./project.ts";
 import { requireAwaitingApproval, stationOrder } from "./domain.ts";
 import { featureSummary, nextStepSummary } from "./console.ts";
 import { Storage } from "./storage.ts";
+import {
+  generalizeDecision,
+  initializeProductBrief,
+  listDecisions,
+  promoteDecision,
+  retractDecision,
+} from "./product-commands.ts";
 import { readTimings, renderTimings } from "./timings.ts";
 import type { FeatureState, Station } from "./types.ts";
 
 const usage = `Local Development Kitchen
-  kitchen init [--base <branch>] [--author <codex|claude>] [--review <codex|claude>]
+  kitchen init [--base <branch>] [--author <codex|claude>] [--review <codex|claude>] [--product]
   kitchen doctor
   kitchen start <feature> --request-file <path> [--issue <url>]
   kitchen run <feature> <station> [--feedback-file <path>] [--observations <json>]
@@ -25,10 +32,19 @@ const usage = `Local Development Kitchen
   kitchen evaluate <station> [--labels <json>] [--live]
   kitchen publish <feature> --preview
   kitchen publish <feature>
+  kitchen product init
+  kitchen product adopt <feature> --ref <commit> --actor <name>
+  kitchen product ask <feature> <station>
+  kitchen product decisions [--feature <feature>] [--json]
+  kitchen product generalize <LD-n> --actor <name> [--topics <a,b>] [--global] [--stations <a,b>]
+  kitchen product retract <LD-n> --actor <name> [--reason <text>]
+  kitchen product promote <LD-n> --actor <name>
 Stations: ${stationOrder.join(", ")}
 Every run pauses for human approval. Model review is opt-in per station.
 Interactive runs ask for manual check observations and evidence file paths.
 Publication requires its own preview and approval.
+The product agent is opt-in (product.enabled) and answers station questions from the
+committed docs/product brief; anything it cannot support goes to a human.
 Add --cwd <path> to select a project (defaults to the current directory).
 File arguments are resolved relative to that directory.
 Add --json to init, start, run, approve or status for machine-readable output.`;
@@ -56,6 +72,13 @@ async function main(): Promise<void> {
       output: { type: "string" },
       labels: { type: "string" },
       minutes: { type: "string" },
+      product: { type: "boolean" },
+      ref: { type: "string" },
+      feature: { type: "string" },
+      topics: { type: "string" },
+      stations: { type: "string" },
+      global: { type: "boolean" },
+      reason: { type: "string" },
     },
   });
   if (values.help || !positionals.length) {
@@ -65,7 +88,7 @@ async function main(): Promise<void> {
   const [command, feature, selected] = positionals;
   if (![
     "init", "doctor", "evaluate", "start", "prepare", "run", "approve",
-    "status", "report", "timings", "publish",
+    "status", "report", "timings", "publish", "product",
   ].includes(command!))
     throw new Error("Unknown command.\n" + usage);
   if (values.base !== undefined && command !== "init")
@@ -85,6 +108,11 @@ async function main(): Promise<void> {
     const result = await initializeProject(root, {
       base: values.base, author: values.author, review: values.review,
     });
+    if (values.product) {
+      const brief = initializeProductBrief(root);
+      result.created.push(...brief.created);
+      result.preserved.push(...brief.preserved);
+    }
     console.log(
       values.json ? JSON.stringify(result, null, 2) : [
         `Kitchen initialized at ${root}`,
@@ -99,6 +127,44 @@ async function main(): Promise<void> {
     return;
   }
   const kitchen = new Kitchen({ root });
+  const list = (value?: string) => (value ?? "").split(",").map((item) => item.trim()).filter(Boolean);
+  async function productCommand([sub, first, second]: string[]): Promise<void> {
+    const print = (value: unknown, text: string) => console.log(values.json ? JSON.stringify(value, null, 2) : text);
+    if (sub === "init") {
+      const result = initializeProductBrief(root);
+      print(result, [
+        ...result.created.map((file) => `Created: ${file}`),
+        ...result.preserved.map((file) => `Preserved: ${file}`),
+        "Fill in docs/product, commit it to your base branch, then set product.enabled to true in kitchen.config.json.",
+      ].join("\n"));
+    } else if (sub === "adopt") {
+      if (!first || !values.ref) throw new Error("Usage: kitchen product adopt <feature> --ref <commit> --actor <name>");
+      const { state, staled } = await kitchen.adopt(first, values.ref, values.actor ?? "");
+      print(state, `Adopted product authority ${state.authority?.id} at ${state.authority?.ref}.` +
+        (staled.length ? `\nStale (rerun these): ${staled.join(", ")}` : ""));
+    } else if (sub === "ask") {
+      const state = await kitchen.productAsk(first ?? "", station(second), {
+        signal: controller.signal, onProgress: (message) => console.error(message),
+      });
+      printFeature(state, station(second));
+    } else if (sub === "decisions") {
+      const decisions = listDecisions(root, values.feature);
+      print(decisions, decisions.length ? decisions.map(({ entry, status, scope, appliesTo }) =>
+        `${entry.id} [${entry.kind}, ${scope}, ${status}] ${entry.feature}/${entry.station ?? "-"} ${entry.topic}/${entry.subject}${appliesTo.global ? " (global)" : ""}: ${entry.answer}`,
+      ).join("\n") : "No product decisions recorded.");
+    } else if (sub === "generalize") {
+      const entry = await generalizeDecision(root, first ?? "", {
+        actor: values.actor, topics: list(values.topics), global: values.global === true, stations: list(values.stations),
+      });
+      print(entry, `${first} now applies product-wide (store revision ${entry.seq}). Affected features become stale the next time they are used.`);
+    } else if (sub === "retract") {
+      const entry = await retractDecision(root, first ?? "", { actor: values.actor, reason: values.reason });
+      print(entry, `${first} retracted (store revision ${entry.seq}). Stations that relied on it become stale.`);
+    } else if (sub === "promote") {
+      const result = promoteDecision(root, first ?? "", { actor: values.actor });
+      print(result, `${result.line}\nAppended to ${result.file}. Review and commit it, then adopt the new authority in each feature.`);
+    } else throw new Error("Unknown product command.\n" + usage);
+  }
   const controller = new AbortController();
   const cancel = () => {
     controller.abort();
@@ -167,6 +233,10 @@ async function main(): Promise<void> {
       );
       return;
     }
+    if (command === "product") {
+      await productCommand(positionals.slice(1));
+      return;
+    }
     if (!feature) throw new Error("Feature name required.");
     if (command === "timings") {
       const report = readTimings(root, feature);
@@ -180,9 +250,12 @@ async function main(): Promise<void> {
           (ask
             ? await ask("What problem and outcome should this feature address?")
             : ""));
-      printFeature(
-        await kitchen.start(feature, { request, issue: values.issue }),
-      );
+      const started = await kitchen.start(feature, { request, issue: values.issue });
+      if (started.authority === null)
+        console.error(
+          "Product support is enabled, but the base has no docs/product/policy.json. This feature's questions go to a human. Commit a brief, then run kitchen product adopt.",
+        );
+      printFeature(started);
     } else if (command === "prepare") {
       if (!values.preparation)
         throw new Error(

@@ -47,8 +47,11 @@ export function featureSummary(
       );
     if (record.status === "awaiting-input") {
       lines.push("Human answers are required before this station can finish.");
-      for (const question of record.output?.questions ?? [])
+      for (const question of record.output?.questions ?? []) {
         lines.push(`- ${question.id}: ${question.text}`);
+        const escalation = record.escalations?.find((item) => item.text === question.text);
+        if (escalation?.reason) lines.push(`  The product agent escalated this: ${escalation.reason}`);
+      }
     }
     if (record.error) lines.push(`Error: ${record.error}`);
   }

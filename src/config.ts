@@ -105,6 +105,17 @@ export function loadConfig(
         shared.discovery?.author ?? configDiscoveryFallback(shared, local), local.discovery.author,
       ) } : {}),
     } : undefined,
+    product: shared.product || local.product ? {
+      ...shared.product, ...local.product,
+      ...(local.product?.author ? { author: mergeRole(
+        shared.product?.author ?? mergeRole(mergeRole({ provider: "codex" }, shared.providers?.author), local.providers?.author),
+        local.product.author,
+      ) } : {}),
+      ...(local.product?.verifier ? { verifier: mergeRole(
+        shared.product?.verifier ?? mergeRole(mergeRole({ provider: "claude" }, shared.providers?.review), local.providers?.review),
+        local.product.verifier,
+      ) } : {}),
+    } : undefined,
   };
   for (const station of stationOrder) {
     const overrides = local.stations?.[station];
@@ -195,8 +206,32 @@ export function loadConfig(
   )
     throw new Error("Discovery enabled must be a boolean.");
   if (config.discovery?.author) role(config.discovery.author);
+  if (config.product !== undefined) {
+    const product = config.product;
+    if (!isRecord(product as unknown)) throw new Error("product must be an object.");
+    const unknown = Object.keys(product).filter(
+      (key) => !["enabled", "author", "verifier", "maxQuestionRounds", "storeLockTimeoutMs"].includes(key),
+    );
+    if (unknown.length) throw new Error(`Unknown product settings: ${unknown.join(", ")}.`);
+    if (product.enabled !== undefined && typeof product.enabled !== "boolean")
+      throw new Error("product.enabled must be a boolean.");
+    if (product.maxQuestionRounds !== undefined &&
+      (!Number.isInteger(product.maxQuestionRounds) || product.maxQuestionRounds < 1 || product.maxQuestionRounds > 10))
+      throw new Error("product.maxQuestionRounds must be an integer from 1 to 10.");
+    if (product.storeLockTimeoutMs !== undefined &&
+      (!Number.isFinite(product.storeLockTimeoutMs) || product.storeLockTimeoutMs < 100 || product.storeLockTimeoutMs > 600000))
+      throw new Error("product.storeLockTimeoutMs must be between 100ms and 10 minutes.");
+    if (product.author) role(product.author);
+    if (product.verifier) role(product.verifier);
+  }
   return config;
 }
+
+export const productEnabled = (config: Config) => config.product?.enabled === true;
+export const productAuthorRole = (config: Config, station: Station): RoleConfig =>
+  config.product?.author ?? config.stations[station]?.author ?? config.providers.author;
+export const productVerifierRole = (config: Config, station: Station): RoleConfig =>
+  config.product?.verifier ?? config.stations[station]?.review ?? config.providers.review;
 function configDiscoveryFallback(shared: Partial<Config>, local: Partial<Config>): RoleConfig {
   return local.stations?.plan?.author ?? shared.stations?.plan?.author ??
     mergeRole(mergeRole({ provider: "codex" }, shared.providers?.author), local.providers?.author);
