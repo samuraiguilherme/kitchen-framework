@@ -10,6 +10,8 @@ export interface ProductConfig {
   // Role for the support and compliance verifiers. Defaults to the global reviewer.
   verifier?: RoleConfig;
   maxQuestionRounds?: number;
+  // Autonomous revisions per station before autopilot halts for a human.
+  maxRevisions?: number;
   storeLockTimeoutMs?: number;
 }
 
@@ -174,13 +176,23 @@ export interface ProductQuestion {
   topic?: string;
   subject?: string;
 }
+// A recoverable autonomous revision, projected from revision-* events.
+export interface RevisionItem {
+  verdictId: string;
+  status: "pending" | "started" | "completed" | "abandoned";
+  runId?: string;
+  candidateRunId: string;
+  candidateFingerprint: string;
+  feedback: string;
+  reason?: string;
+}
 export interface ProductStationState {
   epoch: number;
   round: number;
   questions: Record<string, ProductQuestion>;
   // Topics this station has touched (questions, extraction); used for relevance.
   topics: string[];
-  revisions: { count: number; items: Record<string, { verdictId: string; status: string; runId?: string }> };
+  revisions: { count: number; items: Record<string, RevisionItem> };
   lastInputs?: string;
 }
 export interface ProductFeatureState {

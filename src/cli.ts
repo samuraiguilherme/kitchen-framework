@@ -3,6 +3,7 @@ import { readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { createInterface } from "node:readline/promises";
 import { Kitchen } from "./kitchen.ts";
+import { autopilot } from "./autopilot.ts";
 import { doctor } from "./doctor.ts";
 import { evaluate } from "./evaluate.ts";
 import { evaluateProduct, isProductEvaluationKind } from "./evaluate-product.ts";
@@ -27,7 +28,8 @@ const usage = `Local Development Kitchen
   kitchen start <feature> --request-file <path> [--issue <url>]
   kitchen run <feature> <station> [--feedback-file <path>] [--observations <json>]
   kitchen prepare <feature> --preparation <json>
-  kitchen approve <feature> <station> --actor <name> [--resolutions <json>] [--minutes <n>]
+  kitchen approve <feature> <station> --actor <name> [--resolutions <json>] [--minutes <n>] [--expect-run <id>]
+  kitchen autopilot <feature> [--until <station>] [--json]
   kitchen status <feature>
   kitchen report <feature> [--output <path>]
   kitchen timings <feature> [--json]
@@ -43,6 +45,7 @@ const usage = `Local Development Kitchen
   kitchen product retract <LD-n> --actor <name> [--reason <text>]
   kitchen product promote <LD-n> --actor <name>
   kitchen product agreement [<feature>] [--reveal-shadow] [--export <json>] [--json]
+  kitchen product eligibility <feature> [<station>] [--json]
 Stations: ${stationOrder.join(", ")}
 Every run pauses for human approval. Model review is opt-in per station.
 Interactive runs ask for manual check observations and evidence file paths.
@@ -88,6 +91,8 @@ async function main(): Promise<void> {
       repeats: { type: "string" },
       "reveal-shadow": { type: "boolean" },
       export: { type: "string" },
+      until: { type: "string" },
+      "expect-run": { type: "string" },
     },
   });
   if (values.help || !positionals.length) {
@@ -97,7 +102,7 @@ async function main(): Promise<void> {
   const [command, feature, selected] = positionals;
   if (![
     "init", "doctor", "evaluate", "start", "prepare", "run", "approve",
-    "status", "report", "timings", "publish", "product",
+    "status", "report", "timings", "publish", "product", "autopilot",
   ].includes(command!))
     throw new Error("Unknown command.\n" + usage);
   if (values.base !== undefined && command !== "init")
@@ -156,6 +161,14 @@ async function main(): Promise<void> {
         signal: controller.signal, onProgress: (message) => console.error(message),
       });
       printFeature(state, station(second));
+    } else if (sub === "eligibility") {
+      const state = await kitchen.status(first ?? "");
+      if (!kitchen.product.active(state)) throw new Error(`Feature ${first} is not product-active.`);
+      const stations = second ? [station(second)] : stationOrder;
+      const results = stations.map((name) => kitchen.product.eligibility(state, name));
+      print(results, results.map((result) => result.eligible
+        ? `${result.station}: eligible for product approval.`
+        : `${result.station} (${result.mode}): not eligible. ${result.reasons.join(" ")}`).join("\n"));
     } else if (sub === "agreement") {
       const report = shadowAgreement(root, first);
       const reveal = values["reveal-shadow"] === true;
@@ -281,6 +294,23 @@ async function main(): Promise<void> {
       return;
     }
     if (!feature) throw new Error("Feature name required.");
+    if (command === "autopilot") {
+      const result = await autopilot(kitchen, feature, {
+        until: values.until === undefined ? undefined : station(values.until),
+        signal: controller.signal,
+        onProgress: (message) => console.error(message),
+        invocation,
+      });
+      console.log(values.json ? JSON.stringify({ status: result.status, halt: result.halt, steps: result.steps }, null, 2) : [
+        `Autopilot ${result.status}${result.halt ? `: ${result.halt.reason}${result.halt.station ? ` at ${result.halt.station}` : ""}` : ""}.`,
+        ...(result.steps.length ? [`Steps: ${result.steps.join(", ")}.`] : []),
+        ...(result.halt?.detail ? [result.halt.detail] : []),
+        ...(result.state.pr ? [`Draft PR: ${result.state.pr}`] : []),
+        ...(result.halt?.next ? [`Next: ${result.halt.next}`, `Then: ${invocation} autopilot ${feature}`] : []),
+      ].join("\n"));
+      if (result.status === "halted") process.exitCode = 3;
+      return;
+    }
     if (command === "timings") {
       const report = readTimings(root, feature);
       console.log(values.json ? JSON.stringify(report, null, 2) : renderTimings(report));
@@ -381,6 +411,7 @@ async function main(): Promise<void> {
           actor,
           resolutions,
           reviewMinutes,
+          ...(values["expect-run"] ? { expected: { runId: values["expect-run"] } } : {}),
         }),
         chosen,
       );

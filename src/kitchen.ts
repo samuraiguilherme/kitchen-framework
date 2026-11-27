@@ -27,6 +27,21 @@ import { baseBranch, loadConfig, productEnabled, proposalGroupsFor } from "./con
 import { ProductRuntime } from "./product-runtime.ts";
 import { matchesAny } from "./product-authority.ts";
 import type { CandidateFile } from "./product-agent.ts";
+import type { RevisionItem } from "./product-types.ts";
+import { productActor } from "./product-eligibility.ts";
+import { fault } from "./faults.ts";
+import {
+  buildCheckpoint,
+  changedBetween,
+  commitCheckpoint,
+  commitMismatch,
+  findIntentCommit,
+  head,
+  intentOf,
+  sameFiles,
+  type Checkpoint,
+  type CheckpointKind,
+} from "./approval-transaction.ts";
 import { approvalFingerprint } from "./approval-fingerprint.ts";
 import { checkDeepSeekPins, checkDeepSeekModel } from "./deepseek.ts";
 import { executeChecks, validateCheckPlan } from "./checks.ts";
@@ -66,7 +81,9 @@ import {
 import type { PreparationInput } from "./preparation.ts";
 import { execute } from "./process.ts";
 import type {
+  Approval,
   AuthorOutput,
+  PullRequest,
   FeatureState,
   FileChange,
   GitHubGateway,
@@ -78,6 +95,8 @@ import type {
 } from "./types.ts";
 
 const docs = ["intent", "spec", "plan", "test-plan"];
+// GitHub may rewrite CRLF; PR bodies are identified by their LF form.
+const normalizeLF = (text: string) => text.replace(/\r\n?/g, "\n");
 const now = () => new Date().toISOString();
 const blank: AuthorOutput = {
   summary: "",
@@ -94,6 +113,10 @@ const sessionPolicyVersion = 1;
 interface RunOptions {
   ask?: (question: string) => Promise<string>;
   feedback?: string;
+  // Resume a requested autonomous revision (product agent feedback).
+  resumeRevision?: string;
+  // Set internally while running a revision: feedback came from the agent.
+  feedbackSource?: "human" | "product";
   signal?: AbortSignal;
   observations?: ManualObservation[];
   onProgress?: (message: string) => void;
@@ -103,7 +126,15 @@ interface ApproveOptions {
   actor: string;
   resolutions?: Record<string, string>;
   reviewMinutes?: number;
+  // Compare-and-swap: the candidate the approver judged.
+  expected?: { runId: string; fingerprint?: string; verdictId?: string };
 }
+interface ValidatedApproval {
+  record: StationRecord;
+  fingerprint: string;
+  resolutions: Record<string, string>;
+}
+type ApprovalPath = "human" | "product";
 export class Kitchen {
   readonly root: string;
   private readonly storage: Storage;
@@ -131,6 +162,7 @@ export class Kitchen {
         const state = this.storage.read(feature);
         if (this.product.active(state)) {
           await this.product.reconcile(state);
+          await this.recoverApprovals(state);
           this.storage.save(state);
         }
       }
@@ -264,7 +296,9 @@ export class Kitchen {
         ].includes(station)
           ? state.preparation
           : undefined,
-        preview: station === "publish" ? this.previewBody(state) : null,
+        preview: station === "publish"
+          ? record?.previewMode === "frozen" ? this.frozenIdentity(state, record) : this.previewBody(state)
+          : null,
         product: this.product.fingerprintInput(record),
       },
       record?.approval?.fingerprint ?? record?.reviewFingerprint,
@@ -372,11 +406,11 @@ export class Kitchen {
         "Accepted unit-tests and a tests-first commit are required.",
       );
   }
-  private record(): StationRecord {
+  private record(runId: string = randomUUID()): StationRecord {
     const config = loadConfig(this.root);
     return {
       status: "running",
-      runId: randomUUID(),
+      runId,
       rubricVersion,
       profileVersions: Object.fromEntries(
         Object.entries(config.profiles).map(([id, p]) => [
@@ -501,6 +535,7 @@ export class Kitchen {
       options.feedback,
       config.stations[station]?.reviewEnabled,
       compactDeepSeek(roleConfig),
+      options.feedbackSource,
     );
     const record = state.stations[station]!;
     const prior = record.authorSession;
@@ -700,6 +735,13 @@ export class Kitchen {
         throw new Error(
           "Feature already published. Use a new feature for subsequent work.",
         );
+      let revision: { id: string; runId: string } | undefined;
+      if (options.resumeRevision) {
+        const started = await this.startRevision(state, station, options.resumeRevision);
+        if (!started) return state;
+        revision = started.revision;
+        options = { ...options, feedback: started.feedback, feedbackSource: "product" };
+      }
       if (
         station === "unit-tests" &&
         state.testsFirstCommit &&
@@ -743,8 +785,10 @@ export class Kitchen {
       }
       if (productActive && pending)
         this.product.recordOutcome(state, station, pending,
-          pending.status === "stale" ? "invalidated" : options.feedback?.trim() ? "revised" : "rejected");
-      if (options.feedback?.trim())
+          pending.status === "stale" ? "invalidated"
+            : revision ? "agent-revised"
+              : options.feedback?.trim() ? "revised" : "rejected");
+      if (options.feedback?.trim() && !revision)
         state.conversation.push({
           role: "operator",
           station,
@@ -753,7 +797,7 @@ export class Kitchen {
         });
       this.invalidateAfter(state, station);
       if (docs.includes(station)) delete state.preparation;
-      const record = this.record();
+      const record = this.record(revision?.runId);
       if (pending?.status === "awaiting-input") record.authorSession = pending.authorSession;
       record.metrics = metrics;
       metrics.station = station;
@@ -994,6 +1038,7 @@ export class Kitchen {
         throw error;
       } finally {
         clearInterval(checkpoint);
+        if (revision) this.product.completeRevision(state, station, revision.id, record);
         metrics.status = record.status;
         metrics.error = record.error;
         metrics.completedAt = now();
@@ -1001,6 +1046,115 @@ export class Kitchen {
         saveMetrics();
         this.storage.save(state);
       }
+    });
+  }
+  // Why a requested revision no longer applies to the current candidate.
+  private async revalidateRevision(state: FeatureState, station: Station, item: RevisionItem): Promise<string | undefined> {
+    const record = state.stations[station];
+    if (!record || record.runId !== item.candidateRunId) return "the candidate was replaced";
+    if (record.status !== "awaiting-approval") return `the candidate is ${record.status}`;
+    if ((await this.fingerprint(state, station)) !== item.candidateFingerprint) return "the candidate changed";
+    const verdict = this.product.verdictFor(state, station, record.runId);
+    if (!verdict || verdict.verdictId !== item.verdictId) return "its verdict is missing";
+    try {
+      await this.product.assertViewCurrent(state, station, record);
+    } catch (error) {
+      return error instanceof Error ? error.message : String(error);
+    }
+    if (verdict.viewHash !== record.productContext?.exposure.viewHash) return "product decisions changed";
+    const eligibility = this.product.eligibility(state, station);
+    if (!eligibility.eligible || eligibility.eligibilityHash !== verdict.eligibilityHash)
+      return `eligibility changed: ${eligibility.reasons.join(" ") || "different eligibility"}`;
+    return undefined;
+  }
+  // Starts (or resumes) a requested revision inside run(). Returns undefined
+  // when the revision no longer applies: it is abandoned and the current
+  // record is preserved.
+  private async startRevision(state: FeatureState, station: Station, revisionId: string) {
+    if (!this.product.active(state)) throw new Error("Revisions need a product-active feature.");
+    const item = this.product.stationState(state, station).revisions.items[revisionId];
+    if (!item || (item.status !== "pending" && item.status !== "started"))
+      throw new Error(`Revision ${revisionId} is not pending (${item?.status ?? "unknown"}).`);
+    if (item.status === "started" && state.stations[station]?.runId !== item.candidateRunId)
+      throw new Error(`Revision ${revisionId} already ran as ${item.runId}.`);
+    const problem = await this.revalidateRevision(state, station, item);
+    if (problem) {
+      this.product.abandonRevision(state, station, revisionId, problem);
+      this.storage.save(state);
+      return undefined;
+    }
+    const runId = item.runId ?? randomUUID();
+    if (item.status === "pending") {
+      this.product.events(state).append({ type: "revision-started", key: `revision-started:${revisionId}`, station, revisionId, runId });
+      fault("revision:after-started");
+      this.product.project(state);
+    }
+    if (!state.conversation.some((entry) => entry.revisionId === revisionId))
+      state.conversation.push({
+        role: "product", kind: "feedback", actor: "product-agent", station, text: item.feedback,
+        originRunId: item.candidateRunId, revisionId, at: now(),
+      });
+    this.storage.save(state);
+    return { revision: { id: revisionId, runId }, feedback: item.feedback };
+  }
+  // Requests an autonomous revision of an eligible station from a revise
+  // verdict. Each outcome maps to exactly one autopilot action.
+  async requestRevision(
+    feature: string,
+    station: Station,
+    expected: { runId: string; fingerprint: string; verdictId: string },
+  ): Promise<{ outcome: "requested" | "already-pending" | "candidate-changed" | "autonomy-unavailable" | "cap-reached"; revisionId?: string; reason?: string }> {
+    return this.locked(feature, async () => {
+      const state = await this.status(feature);
+      if (!this.product.active(state)) return { outcome: "autonomy-unavailable", reason: "The feature is not product-active." };
+      const product = this.product.stationState(state, station);
+      const revisionId = hash(`revision:${expected.verdictId}`).slice(0, 16);
+      const existing = product.revisions.items[revisionId];
+      if (existing && (existing.status === "pending" || existing.status === "started"))
+        return { outcome: "already-pending", revisionId };
+      const record = state.stations[station];
+      if (!record || record.runId !== expected.runId || record.status !== "awaiting-approval" ||
+        (await this.fingerprint(state, station)) !== expected.fingerprint)
+        return { outcome: "candidate-changed" };
+      const verdict = this.product.verdictFor(state, station, record.runId);
+      if (!verdict || verdict.verdictId !== expected.verdictId || verdict.verdict !== "revise" || verdict.mode !== "product" ||
+        verdict.candidateFingerprint !== expected.fingerprint || verdict.viewHash !== record.productContext?.exposure.viewHash)
+        return { outcome: "autonomy-unavailable", reason: "There is no product revise verdict for this candidate." };
+      const eligibility = this.product.eligibility(state, station);
+      if (!eligibility.eligible || eligibility.eligibilityHash !== verdict.eligibilityHash)
+        return { outcome: "autonomy-unavailable", reason: `Not eligible: ${eligibility.reasons.join(" ") || "eligibility changed"}` };
+      if (existing) return { outcome: "autonomy-unavailable", reason: `This verdict's revision was already ${existing.status}.` };
+      const feedback = String(verdict.feedback ?? "").trim();
+      if (!feedback) return { outcome: "autonomy-unavailable", reason: "The revise verdict gave no feedback." };
+      if (station === "unit-tests" && state.testsFirstCommit && !/AC-\d+/.test(feedback))
+        return { outcome: "autonomy-unavailable", reason: "Revising accepted tests needs feedback that cites an AC-n requirement." };
+      const cap = loadConfig(this.root).product?.maxRevisions ?? 2;
+      if (product.revisions.count >= cap) return { outcome: "cap-reached", reason: `${product.revisions.count} of ${cap} revisions used.` };
+      this.product.events(state).append({
+        type: "revision-requested", key: `revision-requested:${revisionId}`, station, revisionId, verdictId: verdict.verdictId,
+        candidateRunId: record.runId, candidateFingerprint: expected.fingerprint, feedback,
+      });
+      fault("revision:after-requested");
+      this.product.project(state);
+      this.storage.save(state);
+      return { outcome: "requested", revisionId };
+    });
+  }
+  // Records a verdict for the current awaiting-approval candidate if none
+  // exists (retrying a skipped one). Used by autopilot.
+  async evaluateCandidate(feature: string, station: Station, options: Pick<RunOptions, "signal" | "onProgress"> = {}): Promise<FeatureState> {
+    return this.locked(feature, async () => {
+      const state = await this.status(feature);
+      const record = state.stations[station];
+      if (!this.product.active(state) || record?.status !== "awaiting-approval") return state;
+      const runDir = path.join(this.storage.directory(feature), "runs", record.runId, "product");
+      await this.product.shadowVerdict(state, station, record, async () => ({
+        candidate: station === "publish"
+          ? [{ path: "publication-preview.md", content: readFileSync(path.join(this.storage.directory(feature), "publication-preview.md"), "utf8") }]
+          : await this.productCandidate(state, station, record),
+        scopePaths: station === "plan" ? record.output?.allowedPaths ?? [] : await this.changedPaths(state, station),
+      }), runDir, options, true);
+      return state;
     });
   }
   // Product-active resume: answer recorded questions without calling the
@@ -1119,6 +1273,16 @@ export class Kitchen {
       const staled = await this.product.adopt(state, ref, actor);
       this.storage.save(state);
       return { state: await this.refresh(state), staled };
+    });
+  }
+  // Persists autopilot progress under the feature lock.
+  async setAutopilot(feature: string, patch: Partial<NonNullable<FeatureState["autopilot"]>>): Promise<FeatureState> {
+    return this.locked(feature, async () => {
+      const state = await this.status(feature);
+      state.autopilot = { ...state.autopilot, ...patch };
+      if ("halt" in patch && patch.halt === undefined) delete state.autopilot.halt;
+      this.storage.save(state);
+      return state;
     });
   }
   // Answers pending questions with the product agent without calling the author.
@@ -1469,19 +1633,31 @@ export class Kitchen {
       if (!this.product.active(state)) return this.approveLocked(state, feature, station, options);
       // Feature lock, then store lock: no other feature can change the
       // shared decisions between the view check and the approval.
-      return this.product.store().withLock(async () => {
-        const record = state.stations[station];
-        if (record?.status === "awaiting-approval") await this.product.assertViewCurrent(state, station, record);
-        return this.approveLocked(state, feature, station, options);
-      });
+      return this.product.store().withLock(() => this.approveLocked(state, feature, station, options));
     });
   }
-  private async approveLocked(
-    state: FeatureState,
+  // The product path: the agent approves an eligible station whose stored
+  // verdict is approve for exactly this candidate. Hard gates are the same as
+  // the human path; the agent never supplies resolutions.
+  async approveAsProduct(
     feature: string,
     station: Station,
-    options: ApproveOptions,
+    expected: { runId: string; fingerprint: string; verdictId: string },
   ): Promise<FeatureState> {
+    return this.locked(feature, async () => {
+      const state = await this.status(feature);
+      if (!this.product.active(state)) throw new Error("Product approval needs a product-active feature.");
+      return this.product.store().withLock(() =>
+        this.approveLocked(state, feature, station, { actor: productActor(loadConfig(this.root), station), expected }, "product"));
+    });
+  }
+  // Every check an approval must pass, shared by both paths and by recovery.
+  private async validateApproval(
+    state: FeatureState,
+    station: Station,
+    options: ApproveOptions,
+    path: ApprovalPath,
+  ): Promise<ValidatedApproval> {
     this.requirePrevious(state, station);
     if (
       ["unit-tests", "implementation", "verify", "publish"].includes(station)
@@ -1491,12 +1667,18 @@ export class Kitchen {
     await checkDeepSeekPins(loadConfig(this.root), station);
     if (!options.actor.trim())
       throw new Error("Explicit human approver required.");
+    if (options.expected && options.expected.runId !== record.runId)
+      throw new Error(`The candidate changed (run ${record.runId}, expected ${options.expected.runId}). Review the current candidate.`);
     const fingerprint = await this.fingerprint(state, station);
     if (record.reviewFingerprint !== fingerprint)
       throw new Error(
         "Artifact or inputs changed since validation. Rerun the station before approval.",
       );
+    if (options.expected?.fingerprint !== undefined && options.expected.fingerprint !== fingerprint)
+      throw new Error("The candidate changed since it was judged. Review the current candidate.");
     const resolutions = options.resolutions ?? {};
+    if (path === "product" && Object.keys(resolutions).length)
+      throw new Error("The product agent never disputes findings.");
     for (const id of Object.keys(resolutions))
       if (!record.findings.some((f) => f.id === id))
         throw new Error(`Unknown finding resolution ${id}`);
@@ -1521,6 +1703,37 @@ export class Kitchen {
       )
         throw new Error("Invalid executable test plan cannot be waived.");
     }
+    if (this.product.active(state)) await this.product.assertViewCurrent(state, station, record);
+    if (path === "product") {
+      const verdict = this.product.verdictFor(state, station, record.runId);
+      const context = record.productContext;
+      if (!verdict || verdict.verdictId !== options.expected?.verdictId)
+        throw new Error("No stored product verdict for this candidate.");
+      if (verdict.verdict !== "approve") throw new Error(`The product verdict is ${String(verdict.verdict)}, not approve.`);
+      if (verdict.mode !== "product") throw new Error("The verdict was a shadow verdict; the station was not eligible when it was judged.");
+      if (verdict.candidateFingerprint !== fingerprint || verdict.viewHash !== context?.exposure.viewHash ||
+        verdict.extractionHash !== context?.extractionHash)
+        throw new Error("The verdict was for a different candidate or product view.");
+      const eligibility = this.product.eligibility(state, station);
+      if (!eligibility.eligible) throw new Error(`The station is no longer eligible: ${eligibility.reasons.join(" ")}`);
+      if (eligibility.eligibilityHash !== verdict.eligibilityHash)
+        throw new Error("Eligibility changed since the verdict (config, policy or evaluations).");
+    }
+    return { record, fingerprint, resolutions };
+  }
+  private async approveLocked(
+    state: FeatureState,
+    feature: string,
+    station: Station,
+    options: ApproveOptions,
+    path: ApprovalPath = "human",
+  ): Promise<FeatureState> {
+    const { record, fingerprint, resolutions } = await this.validateApproval(state, station, options, path);
+    if (this.product.active(state)) {
+      await this.approveWithIntent(state, station, record, { ...options, resolutions }, fingerprint, path);
+      return state;
+    }
+    // Inactive and legacy features: exactly today's commit path.
     if (docs.includes(station))
       record.commit = await commitFiles(
         state.worktree,
@@ -1531,14 +1744,7 @@ export class Kitchen {
       const contract = this.contracts(state);
       const checkpoint = await commitFiles(
         state.worktree,
-        [
-          ...docs.map((s) => this.document(state, s)),
-          ...contract.unitTestFiles,
-          ...(!state.testsFirstCommit ? contract.scaffoldFiles : []),
-          ...Object.keys(
-            preparationContents(this.root, state, loadConfig(this.root)),
-          ),
-        ],
+        this.unitTestCheckpointFiles(state),
         state.testsFirstCommit
           ? `test(${feature}): approved requirement-based test revision`
           : `test(${feature}): approved unit tests before feature implementation`,
@@ -1561,9 +1767,180 @@ export class Kitchen {
       reviewMinutes: options.reviewMinutes,
     };
     record.status = "approved";
-    if (this.product.active(state)) this.product.recordOutcome(state, station, record, "approved");
     this.storage.save(state);
     return state;
+  }
+  private unitTestCheckpointFiles(state: FeatureState): string[] {
+    const contract = this.contracts(state);
+    return [
+      ...docs.map((s) => this.document(state, s)),
+      ...contract.unitTestFiles,
+      ...(!state.testsFirstCommit ? contract.scaffoldFiles : []),
+      ...Object.keys(preparationContents(this.root, state, loadConfig(this.root))),
+    ];
+  }
+  // What the approval of a station commits: the same files and messages as
+  // the legacy path. Implementation, verify and publish commit nothing.
+  private checkpointSpec(state: FeatureState, station: Station, record: StationRecord): { kind: CheckpointKind; messageBase: string; files: string[] } {
+    if (docs.includes(station))
+      return { kind: "docs", messageBase: `docs(${state.feature}): approve ${station}`, files: record.artifactFiles };
+    if (station === "unit-tests")
+      return state.testsFirstCommit
+        ? { kind: "test-revision", messageBase: `test(${state.feature}): approved requirement-based test revision`, files: this.unitTestCheckpointFiles(state) }
+        : { kind: "tests-first", messageBase: `test(${state.feature}): approved unit tests before feature implementation`, files: this.unitTestCheckpointFiles(state) };
+    return { kind: "none", messageBase: "", files: [] };
+  }
+  // Whether a reference-mode approval may reference the current HEAD. A
+  // committed approval's commit or a non-Kitchen commit is an accepted state
+  // of the branch; an abandoned intent's orphan is adopted only when it is
+  // exactly this checkpoint; anything else needs a human.
+  private async referenceProblem(state: FeatureState, station: Station, checkpoint: Checkpoint): Promise<{ problem?: string; adoptsOrphan?: string }> {
+    const owner = await intentOf(state.worktree, checkpoint.expectedHead);
+    if (!owner) return {};
+    const events = this.product.events(state).all();
+    const committed = events.filter((event) => event.type === "approval-committed");
+    if (committed.some((event) => event.intentId === owner)) return {};
+    if (committed.some((event) => event.commit === checkpoint.expectedHead)) return {};
+    const abandoned = events.find((event) => event.type === "approval-abandoned" && event.intentId === owner);
+    if (!abandoned) return { problem: "An unfinished approval intent owns the branch head; reopen the feature to recover it." };
+    if (checkpoint.kind === "none")
+      return { problem: `The branch head ${checkpoint.expectedHead} is the orphan of abandoned approval ${owner}. A human must resolve it before later stations are approved.` };
+    const intent = events.find((event) => event.type === "approval-intent" && event.intentId === owner);
+    const previous = intent?.checkpoint as Checkpoint | undefined;
+    const parent = await git(state.worktree, "rev-parse", `${checkpoint.expectedHead}^`).catch(() => "");
+    if (intent && previous && intent.station === station && previous.kind === checkpoint.kind &&
+      previous.messageBase === checkpoint.messageBase && sameFiles(previous.files, checkpoint.files) && parent &&
+      JSON.stringify(await changedBetween(state.worktree, parent, checkpoint.expectedHead)) === JSON.stringify([...previous.changedPaths].sort()))
+      return { adoptsOrphan: owner };
+    return { problem: `Orphan mismatch: the branch head is abandoned approval ${owner}'s commit, which is not this checkpoint. A human must resolve it.` };
+  }
+  // The product-active approval transaction: intent, commit, committed, projection.
+  private async approveWithIntent(
+    state: FeatureState,
+    station: Station,
+    record: StationRecord,
+    options: ApproveOptions,
+    fingerprint: string,
+    path: ApprovalPath,
+  ): Promise<void> {
+    const spec = this.checkpointSpec(state, station, record);
+    const checkpoint = await buildCheckpoint(state.worktree, spec.kind, spec.messageBase, spec.files);
+    let adoptsOrphan: string | undefined;
+    if (checkpoint.mode === "reference") {
+      const reference = await this.referenceProblem(state, station, checkpoint);
+      if (reference.problem) throw new Error(reference.problem);
+      adoptsOrphan = reference.adoptsOrphan;
+    }
+    const verdict = path === "product" ? this.product.verdictFor(state, station, record.runId) : undefined;
+    const intentId = randomUUID().slice(0, 18);
+    const intent = this.product.events(state).append({
+      type: "approval-intent", key: `approval-intent:${intentId}`, intentId, station, path, runId: record.runId,
+      fingerprint, actor: options.actor, verdictId: verdict?.verdictId, resolutions: options.resolutions ?? {},
+      reviewMinutes: options.reviewMinutes, checkpoint, adoptsOrphan,
+      agent: verdict ? {
+        verdictId: verdict.verdictId, authorityId: verdict.authorityId, evaluations: verdict.evaluations, rationale: verdict.rationale,
+      } : undefined,
+    });
+    fault("approval:after-intent");
+    const commit = checkpoint.mode === "commit" ? await commitCheckpoint(state.worktree, checkpoint, intentId) : checkpoint.ref!;
+    fault("approval:after-commit");
+    this.completeApproval(state, intent, commit);
+  }
+  // Terminal event plus projection; checkpoint metadata comes from the commit.
+  private completeApproval(state: FeatureState, intent: Record<string, unknown>, commit: string): void {
+    const checkpoint = intent.checkpoint as Checkpoint;
+    const station = intent.station as Station;
+    const testHashes = checkpoint.kind === "tests-first" || checkpoint.kind === "test-revision"
+      ? Object.fromEntries(this.contracts(state).unitTestFiles.map((file) => [file, digest(state.worktree, [file])]))
+      : undefined;
+    this.product.events(state).append({
+      type: "approval-committed", key: `approval-committed:${intent.intentId}`, intentId: intent.intentId, station,
+      mode: checkpoint.mode, commit, testHashes,
+    });
+    fault("approval:after-committed");
+    this.projectApprovals(state);
+    this.storage.save(state);
+  }
+  // Applies committed approvals to state. Idempotent.
+  private projectApprovals(state: FeatureState): void {
+    const events = this.product.events(state).all();
+    for (const committed of events.filter((event) => event.type === "approval-committed")) {
+      const intent = events.find((event) => event.type === "approval-intent" && event.intentId === committed.intentId);
+      if (!intent) continue;
+      const station = intent.station as Station;
+      const record = state.stations[station];
+      if (!record || record.runId !== intent.runId || record.status === "approved") continue;
+      const checkpoint = intent.checkpoint as Checkpoint;
+      const commit = committed.commit as string;
+      if (checkpoint.kind === "docs") record.commit = commit;
+      if (checkpoint.kind === "tests-first") state.testsFirstCommit = commit;
+      if (checkpoint.kind === "test-revision" && !(state.testRevisionCommits ?? []).includes(commit))
+        state.testRevisionCommits = [...(state.testRevisionCommits ?? []), commit];
+      if (committed.testHashes) state.testHashes = committed.testHashes as Record<string, string>;
+      record.approval = {
+        actor: intent.actor as string,
+        at: committed.at,
+        fingerprint: intent.fingerprint as string,
+        resolutions: intent.resolutions as Record<string, string>,
+        reviewMinutes: intent.reviewMinutes as number | undefined,
+        ...(intent.agent ? { agent: intent.agent as NonNullable<Approval["agent"]> } : {}),
+      };
+      record.status = "approved";
+      this.product.recordOutcome(state, station, record, intent.path === "product" ? "agent-approved" : "approved");
+    }
+  }
+  // Completes or abandons approval intents that have no terminal event,
+  // rerunning the full validation with the intent's recorded inputs.
+  private async recoverApprovals(state: FeatureState): Promise<void> {
+    const events = this.product.events(state).all();
+    const terminal = new Set(events.filter((event) => event.type === "approval-committed" || event.type === "approval-abandoned")
+      .map((event) => event.intentId as string));
+    const open = events.filter((event) => event.type === "approval-intent" && !terminal.has(event.intentId as string));
+    if (!open.length) {
+      this.projectApprovals(state);
+      return;
+    }
+    await this.product.store().withLock(async () => {
+      for (const intent of open) {
+        const checkpoint = intent.checkpoint as Checkpoint;
+        const station = intent.station as Station;
+        const abandon = async (reason: string) => {
+          this.product.events(state).append({
+            type: "approval-abandoned", key: `approval-abandoned:${intent.intentId}`, intentId: intent.intentId, station,
+            reason, orphanCommit: await findIntentCommit(state.worktree, intent.intentId as string),
+          });
+        };
+        try {
+          await this.validateApproval(await this.refresh(state), station, {
+            actor: intent.actor as string,
+            resolutions: intent.resolutions as Record<string, string>,
+            reviewMinutes: intent.reviewMinutes as number | undefined,
+            expected: { runId: intent.runId as string, fingerprint: intent.fingerprint as string, verdictId: intent.verdictId as string | undefined },
+          }, intent.path as ApprovalPath);
+        } catch (error) {
+          await abandon(`Recovery validation failed: ${error instanceof Error ? error.message : String(error)}`);
+          continue;
+        }
+        const current = await head(state.worktree);
+        if (checkpoint.mode === "commit") {
+          const found = await findIntentCommit(state.worktree, intent.intentId as string);
+          if (found) {
+            const mismatch = await commitMismatch(state.worktree, found, checkpoint, intent.intentId as string);
+            if (mismatch) await abandon(`The intent's commit does not match its checkpoint: ${mismatch}.`);
+            else this.completeApproval(state, intent, found);
+          } else if (current === checkpoint.expectedHead)
+            this.completeApproval(state, intent, await commitCheckpoint(state.worktree, checkpoint, intent.intentId as string));
+          else await abandon(`The branch moved from ${checkpoint.expectedHead} to ${current} before the approval commit.`);
+        } else {
+          const reference = current === checkpoint.expectedHead && current === checkpoint.ref
+            ? await this.referenceProblem(state, station, checkpoint)
+            : { problem: `The branch moved from ${checkpoint.expectedHead} to ${current}.` };
+          if (reference.problem) await abandon(reference.problem);
+          else this.completeApproval(state, intent, current);
+        }
+      }
+    });
+    this.projectApprovals(state);
   }
   private async renderReport(
     state: FeatureState,
@@ -1780,6 +2157,166 @@ export class Kitchen {
         );
     }
   }
+  // ---------------------------------------------------------------------
+  // Frozen publication (product-active features)
+
+  private frozenFile(state: FeatureState): string {
+    return path.join(this.storage.directory(state.feature), "publish-preview.json");
+  }
+  // Fixes the PR title and body before the publish verdict and approval, so
+  // recording them cannot change the approved identity.
+  private freezePreview(state: FeatureState, record: StationRecord): { title: string; body: string } {
+    const base = this.previewBody(state);
+    const approvers = stationOrder.filter((station) => station !== "publish").map((station) => {
+      const actor = state.stations[station]?.approval?.actor ?? "";
+      return `${station} (${actor.startsWith("product-agent:") ? "product agent" : "human"})`;
+    });
+    const events = this.product.events(state).all();
+    const answers = events.filter((event) => event.type === "answer-committed").length;
+    const escalations = events.filter((event) => event.type === "escalation").length;
+    const body = base.body.replace(
+      /Human-approved stations; draft for final code review\. No merge or deployment performed\.$/,
+      [
+        `Approved stations: ${approvers.join(", ")}.`,
+        `Product decisions: ${answers} recorded answer(s), ${escalations} escalation(s); details in verification.md.`,
+        "Draft for final code review. No merge or deployment performed.",
+      ].join("\n"),
+    );
+    const file = this.frozenFile(state);
+    writeFileSync(file, JSON.stringify({ title: base.title, body }, null, 2));
+    this.product.events(state).append({
+      type: "preview-frozen", key: `preview-frozen:${record.runId}`, runId: record.runId,
+      fileHash: hash(readFileSync(file)), bodyHash: hash(normalizeLF(body)), title: base.title,
+    });
+    record.previewMode = "frozen";
+    return { title: base.title, body };
+  }
+  // The frozen preview, only if its file still matches the recorded hashes.
+  private readFrozen(state: FeatureState, record: StationRecord): { title: string; body: string; bodyHash: string } | undefined {
+    const event = this.product.events(state).byKey(`preview-frozen:${record.runId}`);
+    const file = this.frozenFile(state);
+    if (!event || !existsSync(file) || hash(readFileSync(file)) !== event.fileHash) return undefined;
+    const frozen = JSON.parse(readFileSync(file, "utf8")) as { title: string; body: string };
+    const bodyHash = hash(normalizeLF(frozen.body));
+    return bodyHash === event.bodyHash ? { ...frozen, bodyHash } : undefined;
+  }
+  private frozenIdentity(state: FeatureState, record: StationRecord): unknown {
+    const frozen = this.readFrozen(state, record);
+    return frozen ? { title: frozen.title, bodyHash: frozen.bodyHash } : { frozen: "missing or changed" };
+  }
+  // Publication as recoverable events: publish-intent (immutable identity) →
+  // pushed → pr-created → publish-confirmed. Every step revalidates against
+  // the identity; a failed PR lookup blocks (retryable) and never creates.
+  private async publishFrozen(
+    state: FeatureState,
+    record: StationRecord,
+    options: Pick<RunOptions, "signal" | "onProgress">,
+  ): Promise<{ title: string; body: string; url: string }> {
+    const config = loadConfig(this.root);
+    const { get, remoteHead } = this.github;
+    if (!get || !remoteHead) throw new Error("This GitHub gateway cannot validate pull requests; frozen publication needs get and remoteHead.");
+    const events = this.product.events(state);
+    const all = events.all();
+    const closed = new Set(all.filter((event) => event.type === "publish-confirmed" || event.type === "publish-abandoned")
+      .map((event) => event.publicationId as string));
+    let intent = all.filter((event) => event.type === "publish-intent" && !closed.has(event.publicationId as string)).at(-1);
+    const frozen = this.readFrozen(state, record);
+    if (!frozen) throw new Error("The frozen publication preview is missing or changed. Rerun kitchen publish --preview.");
+    if (!intent) {
+      if (!config.github.account)
+        throw new Error("Set the intended exact GitHub username in kitchen.config.json before publication.");
+      if ((await this.github.identity()) !== config.github.account)
+        throw new Error("Active GitHub identity differs from the intended account.");
+      await commitFiles(
+        state.worktree,
+        await sourceFiles(state.worktree, state.feature).then((files) => [
+          ...files.filter((f) => this.contracts(state).allowedPaths.includes(f)),
+          this.document(state, "verification"),
+        ]),
+        `feat(${state.feature}): implement and verify approved behavior`,
+      );
+      const approvalFingerprint = await this.fingerprint(state, "publish");
+      if (approvalFingerprint !== record.approval?.fingerprint)
+        throw new Error("Candidate changed during publication. Renew verification.");
+      const publicationId = randomUUID().slice(0, 18);
+      intent = events.append({
+        type: "publish-intent", key: `publish-intent:${publicationId}`, publicationId,
+        identity: {
+          publicationId, approvalFingerprint, repository: config.github.repository, account: config.github.account,
+          baseBranch: baseBranch(config.base), baseCommit: state.baseCommit, headBranch: state.branch,
+          headSha: await head(state.worktree), title: frozen.title, bodyHash: frozen.bodyHash, draft: true,
+        },
+      });
+      fault("publish:after-intent");
+    }
+    const identity = intent.identity as {
+      publicationId: string; approvalFingerprint: string; repository: string; account: string; baseBranch: string;
+      baseCommit: string; headBranch: string; headSha: string; title: string; bodyHash: string;
+    };
+    const has = (type: string) => events.all().some((event) => event.type === type && event.publicationId === identity.publicationId);
+    const abandon = (reason: string, url?: string): never => {
+      events.append({ type: "publish-abandoned", key: `publish-abandoned:${identity.publicationId}`, publicationId: identity.publicationId, reason, url });
+      throw new Error(`Publication abandoned: ${reason}`);
+    };
+    // Revalidate against the immutable identity before every step.
+    const problems: string[] = [];
+    if ((await this.fingerprint(state, "publish")) !== identity.approvalFingerprint) problems.push("the approved candidate changed");
+    if ((await head(state.worktree)) !== identity.headSha) problems.push("the branch head moved");
+    if ((await this.github.identity()) !== identity.account) problems.push("the GitHub identity changed");
+    if ((await git(this.root, "rev-parse", config.base)) !== identity.baseCommit) problems.push("the base branch moved");
+    if (frozen.bodyHash !== identity.bodyHash || frozen.title !== identity.title) problems.push("the frozen preview changed");
+    try {
+      await this.product.assertUntouched(state);
+    } catch {
+      problems.push("the product authority changed");
+    }
+    if (problems.length) abandon(problems.join("; "));
+    if (!has("pushed")) {
+      await this.github.push(state.worktree, identity.headBranch);
+      events.append({ type: "pushed", key: `pushed:${identity.publicationId}`, publicationId: identity.publicationId, headSha: identity.headSha });
+      fault("publish:after-push");
+    }
+    let created = events.all().find((event) => event.type === "pr-created" && event.publicationId === identity.publicationId);
+    if (!created) {
+      let existing: PullRequest | null;
+      try {
+        existing = await get(identity.repository, identity.headBranch);
+      } catch (error) {
+        const reason = error instanceof Error ? error.message : String(error);
+        events.append({ type: "publish-blocked", key: `publish-blocked:${identity.publicationId}:${Date.now()}`, publicationId: identity.publicationId, reason });
+        throw new Error(`Pull request lookup failed; nothing was created. Retry kitchen publish. (${reason})`);
+      }
+      let url: string;
+      if (existing) {
+        const mismatch = [
+          existing.headRef !== identity.headBranch && "head branch",
+          existing.headSha !== identity.headSha && "head commit",
+          existing.baseRef !== identity.baseBranch && "base branch",
+          existing.state !== "open" && `state ${existing.state}`,
+          !existing.draft && "not a draft",
+          existing.title !== identity.title && "title",
+          hash(normalizeLF(existing.body)) !== identity.bodyHash && "body",
+        ].filter(Boolean);
+        if (mismatch.length) abandon(`a conflicting pull request exists (${mismatch.join(", ")})`, existing.url);
+        url = existing.url;
+      } else {
+        if ((await remoteHead(state.worktree, identity.headBranch)) !== identity.headSha)
+          abandon("the remote branch does not point at the published commit");
+        const bodyFile = path.join(this.storage.directory(state.feature), "pr-body.md");
+        writeFileSync(bodyFile, frozen.body);
+        url = await this.github.create({
+          repository: identity.repository, base: identity.baseBranch, head: identity.headBranch, title: frozen.title, bodyFile,
+        });
+        fault("publish:after-create");
+      }
+      created = events.append({ type: "pr-created", key: `pr-created:${identity.publicationId}`, publicationId: identity.publicationId, url });
+    }
+    state.pr = created.url as string;
+    this.storage.save(state);
+    events.append({ type: "publish-confirmed", key: `publish-confirmed:${identity.publicationId}`, publicationId: identity.publicationId, url: state.pr });
+    options.onProgress?.(`Draft pull request: ${state.pr}`);
+    return { title: frozen.title, body: frozen.body, url: state.pr };
+  }
   async publish(
     feature: string,
     options: { preview?: boolean } & Pick<
@@ -1796,8 +2333,10 @@ export class Kitchen {
     return this.locked(feature, async () => {
       const state = await this.status(feature);
       this.requirePrevious(state, "publish");
-      if (!options.preview && state.pr)
-        return { ...this.previewBody(state), url: state.pr };
+      if (!options.preview && state.pr) {
+        const frozen = state.stations.publish?.previewMode === "frozen" ? this.readFrozen(state, state.stations.publish) : undefined;
+        return { ...(frozen ?? this.previewBody(state)), url: state.pr };
+      }
       await this.checkCandidate(state, !options.preview);
       const preview = this.previewBody(state);
       const dir = this.storage.directory(feature);
@@ -1808,6 +2347,10 @@ export class Kitchen {
         if (previous && this.product.active(state))
           this.product.recordOutcome(state, "publish", previous, previous.status === "stale" ? "invalidated" : "rejected");
         const record = this.record();
+        if (this.product.active(state)) {
+          Object.assign(preview, this.freezePreview(state, record));
+          writeFileSync(bodyFile, preview.body);
+        }
         record.summary = "Exact PR preview prepared; no remote writes.";
         record.artifactFiles = [...docs, "verification"].map((s) =>
           this.document(state, s),
@@ -1873,6 +2416,8 @@ export class Kitchen {
       }
       if (state.stations.publish?.status !== "approved")
         throw new Error("Preview and approve publish before pushing.");
+      if (state.stations.publish.previewMode === "frozen" && this.product.active(state))
+        return this.publishFrozen(state, state.stations.publish, options);
       const config = loadConfig(this.root);
       if (!config.github.account)
         throw new Error(

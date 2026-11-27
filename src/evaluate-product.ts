@@ -215,13 +215,18 @@ export function pinnedModel(role: RoleConfig): string | undefined {
 export function evaluationFingerprint(input: {
   kind: ProductEvaluationKind;
   station?: Station;
-  dataset: string;
-  labels: string;
+  // Either the contents or their hashes (eligibility recomputes from a stored result).
+  dataset?: string;
+  labels?: string;
+  datasetHash?: string;
+  labelsHash?: string;
   policyFingerprint?: string;
   config: Config;
   repeats: number;
+  // Whose roles to fingerprint when the evaluation is not station-scoped.
+  roleStation?: Station;
 }) {
-  const station = input.station ?? "spec";
+  const station = input.station ?? input.roleStation ?? "spec";
   const roles = {
     author: productAuthorRole(input.config, station),
     verifier: productVerifierRole(input.config, station),
@@ -231,8 +236,8 @@ export function evaluationFingerprint(input: {
   const inputs = {
     kind: input.kind,
     station: input.station ?? null,
-    dataset: hash(input.dataset),
-    labels: hash(input.labels),
+    dataset: input.datasetHash ?? hash(input.dataset ?? ""),
+    labels: input.labelsHash ?? hash(input.labels ?? ""),
     policy: input.policyFingerprint ?? null,
     rubrics: hash(rubricsFor[input.kind].map((name) => readFileSync(path.join(assetsRoot, "rubrics", `${name}.md`), "utf8")).join("\0")),
     schemas: hash(JSON.stringify(schemasFor[input.kind].map((kind) => productSchemas[kind]))),

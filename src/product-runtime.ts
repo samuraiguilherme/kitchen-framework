@@ -12,6 +12,7 @@ import {
 } from "./product-authority.ts";
 import { acceptCandidate, answerQuestions, assessDecisions, extractDecisions, isDocumentStation, provenanceFrom, type CandidateFile, type ProductContext } from "./product-agent.ts";
 import { mkdirSync, writeFileSync } from "node:fs";
+import { stationEligibility } from "./product-eligibility.ts";
 import path from "node:path";
 import { DecisionStore, foldDecisions, idempotencyKey, type EffectiveDecision } from "./product-decisions.ts";
 import { effectiveConversation, exposureFor, relevantView, viewChanges, visibleDecisions, type ViewContext } from "./product-view.ts";
@@ -356,6 +357,24 @@ export class ProductRuntime {
             role: source.role as "product" | "operator", kind: "answer", actor: decision.actor, station,
             text: decision.answer, questionKey: question.key, decisionId: event.decisionId as string, round: question.round, at: event.at,
           });
+      } else if (event.type === "revision-requested") {
+        product.revisions.items[event.revisionId as string] ??= {
+          verdictId: event.verdictId as string, status: "pending", candidateRunId: event.candidateRunId as string,
+          candidateFingerprint: event.candidateFingerprint as string, feedback: event.feedback as string,
+        };
+        product.revisions.count = events.filter((other) => other.type === "revision-requested" && other.station === station).length;
+      } else if (event.type === "revision-started") {
+        const item = product.revisions.items[event.revisionId as string];
+        if (item?.status === "pending") {
+          item.status = "started";
+          item.runId = event.runId as string;
+        }
+      } else if (event.type === "revision-completed" || event.type === "revision-abandoned") {
+        const item = product.revisions.items[event.revisionId as string];
+        if (item) {
+          item.status = event.type === "revision-completed" ? "completed" : "abandoned";
+          if (event.reason) item.reason = event.reason as string;
+        }
       } else if (event.type === "escalation") {
         const question = product.questions[event.questionKey as string];
         if (question?.status === "recorded") {
@@ -386,6 +405,7 @@ export class ProductRuntime {
       });
     }
     this.project(state);
+    this.reconcileRevisions(state);
     // Durable cross-feature delivery: any store revision after the cursor is
     // checked against every product-context station's exposure.
     const entries = store.entries();
@@ -410,6 +430,42 @@ export class ProductRuntime {
       state.product.storeCursor = head;
     }
     return staled;
+  }
+
+  // A started revision is resolved by its pre-allocated run ID (Storage.lock
+  // has already turned an interrupted run into failed).
+  reconcileRevisions(state: FeatureState): void {
+    const events = this.events(state);
+    for (const station of stationOrder) {
+      const items = state.product?.stations[station]?.revisions.items ?? {};
+      for (const [revisionId, item] of Object.entries(items)) {
+        if (item.status !== "started") continue;
+        const record = state.stations[station];
+        if (record && record.runId === item.runId) {
+          if (record.status === "running") continue;
+          events.append({
+            type: "revision-completed", key: `revision-completed:${revisionId}`, station, revisionId, runId: item.runId,
+            resultStatus: record.status, interrupted: /Interrupted run recovered/.test(record.error ?? ""),
+          });
+        } else if (record?.runId !== item.candidateRunId)
+          events.append({
+            type: "revision-abandoned", key: `revision-abandoned:${revisionId}`, station, revisionId,
+            reason: "superseded", by: record?.runId,
+          });
+      }
+    }
+    this.project(state);
+  }
+  completeRevision(state: FeatureState, station: Station, revisionId: string, record: StationRecord): void {
+    fault("revision:before-completed");
+    this.events(state).append({
+      type: "revision-completed", key: `revision-completed:${revisionId}`, station, revisionId, runId: record.runId, resultStatus: record.status,
+    });
+    this.project(state);
+  }
+  abandonRevision(state: FeatureState, station: Station, revisionId: string, reason: string): void {
+    this.events(state).append({ type: "revision-abandoned", key: `revision-abandoned:${revisionId}`, station, revisionId, reason });
+    this.project(state);
   }
 
   // Both approval paths: the candidate's exposure must still be the
@@ -503,12 +559,19 @@ export class ProductRuntime {
     input: () => Promise<{ candidate: CandidateFile[]; scopePaths: string[] }>,
     runDir: string,
     options: ProductRunOptions,
+    retrySkipped = false,
   ): Promise<void> {
-    const mode = this.approvalMode(state, station);
-    if (mode === "human") return;
+    if (this.approvalMode(state, station) === "human") return;
     const events = this.events(state);
-    const key = `verdict:${station}:${record.runId}`;
-    if (events.byKey(key) || events.byKey(`shadow-skipped:${station}:${record.runId}`)) return;
+    // One verdict per candidate and eligibility: the first is the blind one
+    // recorded before any human decision; a later one is computed only when
+    // the station's eligibility changed (for example, it became eligible).
+    const eligibilityNow = stationEligibility(this.root, this.config(), this.loaded(state), station);
+    const prior = this.verdictsFor(state, station, record.runId);
+    if (prior.some((verdict) => verdict.eligibilityHash === eligibilityNow.eligibilityHash)) return;
+    const key = prior.length ? `verdict:${station}:${record.runId}:${eligibilityNow.eligibilityHash ?? "shadow"}` : `verdict:${station}:${record.runId}`;
+    const skippedKey = `shadow-skipped:${station}:${record.runId}`;
+    if (events.byKey(skippedKey) && !retrySkipped && !prior.length) return;
     const assessment = events.byKey(`assessment:${station}:${record.runId}`)?.outcomes as
       | Array<{ ref: string; outcome: string; statement: string; reasons?: string[] }> | undefined;
     mkdirSync(runDir, { recursive: true });
@@ -524,9 +587,15 @@ export class ProductRuntime {
         state, station, config, provider: this.provider, runDir, loaded, view: visible, sourceFiles: files,
         conversation: this.conversationFor(state, visible), signal: options.signal, metrics: options.metrics, onProgress: options.onProgress,
       };
+      // A verdict computed while the station is eligible may back a product
+      // approval; otherwise it is a shadow verdict, recorded for agreement.
+      const eligibility = stationEligibility(this.root, config, loaded, station);
       const verdict = await acceptCandidate(context, snapshot);
       events.append({
-        type: "verdict", key, station, runId: record.runId, mode,
+        type: "verdict", key, station, runId: record.runId,
+        mode: eligibility.eligible ? "product" : "shadow",
+        eligibilityHash: eligibility.eligibilityHash, eligibilityReasons: eligibility.reasons,
+        evaluations: eligibility.evaluations,
         verdictId: hash(`${key}:${record.reviewFingerprint}`).slice(0, 16),
         candidateFingerprint: record.reviewFingerprint, authorityId: state.authority!.id,
         viewHash: record.productContext?.exposure.viewHash, extractionHash: record.productContext?.extractionHash,
@@ -536,17 +605,28 @@ export class ProductRuntime {
     } catch (error) {
       if (options.signal?.aborted) throw error;
       events.append({
-        type: "shadow-skipped", key: `shadow-skipped:${station}:${record.runId}`, station, runId: record.runId,
+        type: "shadow-skipped", key: events.byKey(skippedKey) ? `${skippedKey}:${Date.now()}` : skippedKey, station, runId: record.runId,
         reason: error instanceof Error ? error.message : String(error), candidateFile,
       });
     }
+  }
+
+  verdictsFor(state: FeatureState, station: Station, runId: string): FeatureEvent[] {
+    return this.events(state).all().filter((event) => event.type === "verdict" && event.station === station && event.runId === runId);
+  }
+  // The latest verdict for a candidate.
+  verdictFor(state: FeatureState, station: Station, runId: string): FeatureEvent | undefined {
+    return this.verdictsFor(state, station, runId).at(-1);
+  }
+  eligibility(state: FeatureState, station: Station) {
+    return stationEligibility(this.root, this.config(), this.loaded(state), station);
   }
 
   // Links the human's decision to a candidate's shadow verdict, once.
   // approved: accepted as is. revised: rerun with human feedback. rejected:
   // superseded without approval or feedback. invalidated: went stale before a
   // human decided (not a human judgment; excluded from agreement).
-  recordOutcome(state: FeatureState, station: Station, record: StationRecord | undefined, outcome: "approved" | "revised" | "rejected" | "invalidated"): void {
+  recordOutcome(state: FeatureState, station: Station, record: StationRecord | undefined, outcome: "approved" | "revised" | "rejected" | "invalidated" | "agent-approved" | "agent-revised"): void {
     if (!record) return;
     const events = this.events(state);
     const verdict = events.byKey(`verdict:${station}:${record.runId}`) ?? events.byKey(`shadow-skipped:${station}:${record.runId}`);
@@ -583,6 +663,7 @@ export class ProductRuntime {
     const context = this.viewContext(state);
     const entries = this.store().entries();
     const visible = new Set(visibleDecisions(entries, context).map((decision) => decision.entry.id));
+    const decided = new Map(events.filter((event) => event.type === "outcome").map((event) => [event.runId as string, event.outcome as string]));
     for (const event of events) {
       if (event.type === "answer-committed") {
         const decision = prepared.get(event.idempotencyKey as string)?.decision as DecisionEntry | undefined;
@@ -597,6 +678,25 @@ export class ProductRuntime {
         lines.push(`- ${event.station}: product view changed (${(event.changes as string[]).join(", ")}); the station became stale.`);
       else if (event.type === "adopt" && event.previous)
         lines.push(`- Adopted authority ${event.authorityId} (was ${event.previous}) by ${event.actor}.`);
+      // Verdicts appear only once their candidate was decided, so a pending
+      // verdict can never anchor the human review.
+      else if (event.type === "verdict" && decided.has(event.runId as string))
+        lines.push(`- ${event.station}: ${event.mode} verdict ${event.verdict}${(event.forced as string[] | undefined)?.length ? " (runner rules applied)" : ""}; outcome ${decided.get(event.runId as string)}. ${event.rationale ?? ""}`.trim());
+      else if (event.type === "approval-committed") {
+        const intent = events.find((other) => other.type === "approval-intent" && other.intentId === event.intentId);
+        lines.push(`- ${event.station}: approved on the ${intent?.path ?? "human"} path by ${intent?.actor ?? "?"} (${event.mode} ${String(event.commit).slice(0, 12)}).`);
+      } else if (event.type === "approval-abandoned")
+        lines.push(`- ${event.station}: approval intent ${event.intentId} abandoned: ${event.reason}`);
+      else if (event.type === "revision-requested")
+        lines.push(`- ${event.station}: the product agent requested a revision: ${event.feedback}`);
+      else if (event.type === "revision-abandoned")
+        lines.push(`- ${event.station}: revision ${event.revisionId} abandoned: ${event.reason}`);
+      else if (event.type === "publish-blocked")
+        lines.push(`- publish: pull request lookup failed (retryable): ${event.reason}`);
+      else if (event.type === "publish-abandoned")
+        lines.push(`- publish: publication abandoned: ${event.reason}`);
+      else if (event.type === "publish-confirmed")
+        lines.push(`- publish: draft pull request ${event.url}.`);
     }
     lines.push("");
     return lines;

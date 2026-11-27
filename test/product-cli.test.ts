@@ -108,6 +108,21 @@ describe("product CLI", () => {
     expect(agreement.stdout).toContain("Agreement: n/a.");
   });
 
+  it("autopilot and eligibility refuse features that are not product-active", async () => {
+    const root = repository();
+    expect((await cli(root, ["init"])).code).toBe(0);
+    const started = await cli(root, ["start", "plain", "--request", "Return 42."]);
+    expect(started.code, started.stderr).toBe(0);
+    const pilot = await cli(root, ["autopilot", "plain"]);
+    expect(pilot.code).not.toBe(0);
+    expect(pilot.stderr).toMatch(/Autopilot needs a product-active feature/);
+    const eligibility = await cli(root, ["product", "eligibility", "plain"]);
+    expect(eligibility.code).not.toBe(0);
+    expect(eligibility.stderr).toMatch(/not product-active/);
+    const missing = await cli(root, ["autopilot", "nope"]);
+    expect(missing.stderr).toMatch(/has not been started/);
+  });
+
   it("explains an unknown product subcommand", async () => {
     const root = repository();
     const result = await cli(root, ["product", "frobnicate"]);

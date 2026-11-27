@@ -223,6 +223,8 @@ export interface Approval {
   fingerprint: string;
   resolutions: Record<string, string>;
   reviewMinutes?: number;
+  // Present when the product agent approved (actor product-agent:...).
+  agent?: { verdictId: string; authorityId: string; evaluations: Record<string, string>; rationale: string };
 }
 export interface StationRecord {
   authorSession?: AuthorSession;
@@ -248,6 +250,9 @@ export interface StationRecord {
   metrics?: RunMetrics;
   // Present only on records created while the feature is product-active.
   productContext?: ProductRecordContext;
+  // "frozen": the publish preview's title and body are fixed in
+  // publish-preview.json and identified by hash (product-active only).
+  previewMode?: "frozen";
   escalations?: Array<{ questionKey: string; text: string; reason: string }>;
 }
 export interface AuthorSession {
@@ -277,6 +282,11 @@ export interface FeatureState {
     status: "passed" | "failed";
   };
   pr?: string;
+  // Persisted autopilot progress (retry budget per station, last halt).
+  autopilot?: {
+    retries?: Partial<Record<Station, number>>;
+    halt?: { reason: string; station?: Station; detail?: string; next?: string };
+  };
   // undefined: started before product support; null: no brief at the base.
   authority?: ProductAuthority | null;
   product?: ProductFeatureState;
@@ -299,6 +309,7 @@ export interface ConversationEntry {
   decisionId?: string;
   originRunId?: string;
   round?: number;
+  revisionId?: string;
 }
 export interface ProviderRequest {
   station: Station;
@@ -338,11 +349,28 @@ export interface PrInput {
   title: string;
   bodyFile: string;
 }
+export interface PullRequest {
+  url: string;
+  number: number;
+  headRef: string;
+  headSha: string;
+  baseRef: string;
+  state: "open" | "closed" | "merged";
+  draft: boolean;
+  title: string;
+  body: string;
+}
 export interface GitHubGateway {
   identity: () => Promise<string>;
   find: (repository: string, head: string) => Promise<string | null>;
   push: (cwd: string, branch: string) => Promise<void>;
   create: (input: PrInput) => Promise<string>;
+  // Product-active publication. get returns null only for confirmed absence
+  // (the lookup succeeded and found no PR for the head, in any state); every
+  // other outcome throws, so creation is never attempted on a failed lookup.
+  get?: (repository: string, head: string) => Promise<PullRequest | null>;
+  // The commit the remote branch points at, or null if it does not exist.
+  remoteHead?: (cwd: string, branch: string) => Promise<string | null>;
 }
 export interface ManualObservation {
   id: string;

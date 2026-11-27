@@ -236,6 +236,42 @@ Before the agent may approve anything (a later phase), its judgments are measure
 
   Without `--live` it only reports coverage and the evaluation fingerprint. With `--live` it calls your models once per case and repeat (`evaluation.repeats`, default 3). Results go to `.kitchen/evaluations/`. A result counts as eligible only when every threshold in `policy.json`'s `evaluation` block is met (a missing threshold fails), and the product roles name an explicit model (CLI defaults and `-latest` aliases are not pinned). The seed datasets in `examples/product-*.json` use a fictional notes app, and their labels are proposals. Review them, or build your own from exported shadow disagreements.
 
+### Letting the agent approve: autopilot
+
+A station is **eligible** for product approval only when all of these hold. Check them with `kitchen product eligibility <feature>`:
+
+- The pinned policy sets it to `"product"` (`approval`), and no human-only station rule applies.
+- `stations.<station>.reviewEnabled` is true, so an independent reviewer also checks every candidate.
+- `product.author` and `product.verifier` name explicit models.
+- The latest `product-answer`, `product-assess` and `product-acceptance --station <station>` evaluations passed every threshold, with the same models, rubrics, contracts and policy the station uses now.
+
+A station that is not eligible runs as shadow: the agent records a verdict, and you approve.
+
+```powershell
+kitchen autopilot ui-enhancement
+kitchen autopilot ui-enhancement --until verify
+```
+
+Autopilot runs each station, lets the agent answer questions, and acts on the agent's verdict for eligible stations:
+- **approve:** approves on the product path. The actor is `product-agent:<provider>/<model>`, and the same hard gates apply as for you. The agent never disputes findings.
+- **revise:** reruns the station with the agent's feedback, labelled as coming from the agent, not you, up to `product.maxRevisions` (default 2) per station.
+- **escalate:** stops.
+
+It also stops, saying why and what to run next, for anything that needs you:
+- an escalated question
+- a station that isn't eligible
+- a manual check observation
+- runner preparation
+- a repeated failure
+- a blocked or conflicting publication
+
+Fix it and run `kitchen autopilot` again. Each step is a separate locked command, so you can act in between: a human approval always works, in any mode, and `kitchen approve --expect-run <id>` makes sure you approve the candidate you reviewed.
+
+On product-active features, approvals and publication are crash-safe:
+- Each approval writes an intent before committing, and its commit carries a `Kitchen-Approval-Intent` trailer, so an interrupted approval is completed (or abandoned, if its checks no longer pass) the next time the feature is used.
+- `publish --preview` freezes the PR title and body.
+- Publishing records its push and PR creation as events, so a retry never creates a second PR. If the PR lookup fails, nothing is created; a PR that doesn't match what was approved stops the publication for you.
+
 ## Configure providers and package checks
 
 Claude can author every execution station, including unit tests, implementation

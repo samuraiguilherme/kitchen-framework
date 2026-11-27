@@ -37,6 +37,7 @@ export function stationPrompt(
   feedback = "",
   reviewEnabled = false,
   compact = false,
+  feedbackSource: "human" | "product" = "human",
 ): string {
   const templateFile = path.join(
     state.worktree,
@@ -88,7 +89,7 @@ Existing template (fill or remove placeholders and unused optional sections; kee
 ${template}
 Context:
 ${context}
-Human revision request:
+${feedbackSource === "product" ? "Product agent revision request (from the product agent, not a human):" : "Human revision request:"}
 ${revision}
 `;
   return prompt.replace(

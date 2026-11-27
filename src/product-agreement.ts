@@ -15,7 +15,7 @@ export interface ShadowPair {
   station: Station;
   runId: string;
   verdict?: Verdict;
-  outcome?: Outcome | "invalidated";
+  outcome?: Outcome | "invalidated" | "agent-approved" | "agent-revised";
   skipped?: string;
   candidateFile?: string;
   rationale?: string;
@@ -26,6 +26,8 @@ export interface AgreementReport {
   // Verdicts still waiting for a human. Hidden unless revealed.
   pending: ShadowPair[];
   invalidated: number;
+  // Candidates the product agent itself approved or revised: not human judgments.
+  agentDecided: number;
   skipped: number;
   matrix: Record<Verdict, Record<Outcome, number>>;
   agreement: number | null;
@@ -45,8 +47,12 @@ export function shadowAgreement(root: string, feature?: string): AgreementReport
   for (const name of features) {
     const events = new FeatureEvents(path.join(base, name)).all();
     const outcomes = new Map(events.filter((event) => event.type === "outcome").map((event) => [event.runId as string, event.outcome as ShadowPair["outcome"]]));
+    // Only the first (blind) verdict per candidate counts.
+    const seen = new Set<string>();
     for (const event of events) {
       if (event.type !== "verdict" && event.type !== "shadow-skipped") continue;
+      if (seen.has(event.runId as string)) continue;
+      seen.add(event.runId as string);
       pairs.push({
         feature: name,
         station: event.station as Station,
@@ -60,7 +66,8 @@ export function shadowAgreement(root: string, feature?: string): AgreementReport
     }
   }
   const matrix: Record<Verdict, Record<Outcome, number>> = { approve: emptyRow(), revise: emptyRow(), escalate: emptyRow() };
-  const decided = pairs.filter((pair) => pair.verdict && pair.outcome && pair.outcome !== "invalidated");
+  const human = (outcome?: ShadowPair["outcome"]): outcome is Outcome => outcome === "approved" || outcome === "revised" || outcome === "rejected";
+  const decided = pairs.filter((pair) => pair.verdict && human(pair.outcome));
   for (const pair of decided) matrix[pair.verdict!][pair.outcome as Outcome]++;
   // Agreement: the agent approves exactly what the human approved; revise and
   // escalate both mean "not as is", matching a revised or rejected candidate.
@@ -70,6 +77,7 @@ export function shadowAgreement(root: string, feature?: string): AgreementReport
     decided,
     pending: pairs.filter((pair) => pair.verdict && !pair.outcome),
     invalidated: pairs.filter((pair) => pair.outcome === "invalidated").length,
+    agentDecided: pairs.filter((pair) => pair.outcome === "agent-approved" || pair.outcome === "agent-revised").length,
     skipped: pairs.filter((pair) => pair.skipped).length,
     matrix,
     agreement: decided.length ? decided.filter(agrees).length / decided.length : null,

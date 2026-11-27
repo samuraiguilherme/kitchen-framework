@@ -1,6 +1,6 @@
 # Plan: Product agent for autonomous Kitchen stations
 
-Prepared 2026-11-27 against `8ba913c`. Status: Phases 1 and 2 implemented on branch `product-agent-phase1`; Phases 3–4 are proposals.
+Prepared 2026-11-27 against `8ba913c`. Status: Phases 1–3 implemented on branch `product-agent-phase1`; Phase 4 is a sketch.
 
 **Phase 1 implementation notes.**
 - A human answer to an escalated question supersedes the feature's agent decisions on the same topic and subject (a `supersede` store entry). Retraction and generalization are explicit CLI operations.
@@ -8,6 +8,14 @@ Prepared 2026-11-27 against `8ba913c`. Status: Phases 1 and 2 implemented on bra
 - The feature request is an additional quote source (`request`) with human authority for its own feature; it was missing from the original source list.
 - A station's relevant view excludes decisions the same feature made at later stations, so answering at spec does not stale an approved intent.
 - The intent-transaction approval protocol (§4.2) and publication identity (§4.3) belong to Phase 3. Phase 1 keeps today's approval and publish paths, adding only the view check under the store lock.
+
+**Phase 3 implementation notes.**
+- Reference-mode approvals (nothing left to commit) may reference any *committed* Kitchen approval commit, not only one of the same station. Otherwise re-approving an unchanged spec after the plan was approved would be rejected as an orphan mismatch. Unaccepted orphans are still rejected, and abandoned orphans are adopted only under rule (b).
+- Publication recovery runs inside `publish()`, not on every lock acquisition, to keep network calls out of lock-time reconciliation. Autopilot calls `publish()` for an approved publish station without a PR.
+- `GitHubGateway.get` and `remoteHead` are optional on the interface. Only frozen (product-active) publication requires them; legacy gateways keep working.
+- A station can carry several verdicts, one per candidate and eligibility hash: the first is the blind one counted for agreement; a later one is computed when eligibility changes (for example, the station became eligible). Outcomes decided by the agent (`agent-approved`, `agent-revised`) are excluded from human agreement.
+- The no-progress guard compares a digest of station statuses, run IDs, fingerprints, product state and the event count before each step.
+- The autopilot retry budget is one infrastructure retry per station, persisted in `state.autopilot.retries`.
 
 **Phase 2 implementation notes.**
 - The acceptance verdict (`acceptCandidate`, §4.2's `accept()`) is pulled forward, since shadow verdicts need it. It runs isolated with the product author role. Runner rules can only make it stricter: blocking findings, failed required checks and non-unit RED force at least `revise`; human-only paths, dependencies or stations and escalated candidate decisions force `escalate`; an approval whose cited quotes are not verbatim becomes `escalate`.

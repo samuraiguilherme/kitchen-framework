@@ -210,7 +210,7 @@ export function loadConfig(
     const product = config.product;
     if (!isRecord(product as unknown)) throw new Error("product must be an object.");
     const unknown = Object.keys(product).filter(
-      (key) => !["enabled", "author", "verifier", "maxQuestionRounds", "storeLockTimeoutMs"].includes(key),
+      (key) => !["enabled", "author", "verifier", "maxQuestionRounds", "maxRevisions", "storeLockTimeoutMs"].includes(key),
     );
     if (unknown.length) throw new Error(`Unknown product settings: ${unknown.join(", ")}.`);
     if (product.enabled !== undefined && typeof product.enabled !== "boolean")
@@ -218,6 +218,9 @@ export function loadConfig(
     if (product.maxQuestionRounds !== undefined &&
       (!Number.isInteger(product.maxQuestionRounds) || product.maxQuestionRounds < 1 || product.maxQuestionRounds > 10))
       throw new Error("product.maxQuestionRounds must be an integer from 1 to 10.");
+    if (product.maxRevisions !== undefined &&
+      (!Number.isInteger(product.maxRevisions) || product.maxRevisions < 0 || product.maxRevisions > 10))
+      throw new Error("product.maxRevisions must be an integer from 0 to 10.");
     if (product.storeLockTimeoutMs !== undefined &&
       (!Number.isFinite(product.storeLockTimeoutMs) || product.storeLockTimeoutMs < 100 || product.storeLockTimeoutMs > 600000))
       throw new Error("product.storeLockTimeoutMs must be between 100ms and 10 minutes.");
