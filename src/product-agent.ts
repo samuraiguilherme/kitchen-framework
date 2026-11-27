@@ -1,14 +1,16 @@
 import { existsSync, mkdtempSync, readFileSync, rmdirSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { safePath, stationOrder } from "./domain.ts";
+import { gateReady, safePath, stationOrder } from "./domain.ts";
 import { productAuthorRole, productVerifierRole } from "./config.ts";
 import { assetsRoot } from "./prompts.ts";
 import { humanOnlyViolations, policyPath, type LoadedAuthority } from "./product-authority.ts";
-import { renderClaims, validateClaims, type ClaimValidationResult, type ResolvedSource } from "./product-claims.ts";
+import { quoteMatches, renderClaims, validateClaims, type ClaimValidationResult, type ResolvedSource } from "./product-claims.ts";
 import { conflictsIn } from "./product-view.ts";
 import type { EffectiveDecision } from "./product-decisions.ts";
 import type {
+  AcceptanceVerdict,
+  AcceptanceVerdictValue,
   ComplianceVerdict,
   DecisionAssessment,
   ExtractedDecision,
@@ -18,9 +20,11 @@ import type {
   Quote,
   SupportVerdict,
 } from "./product-types.ts";
-import type { Config, ConversationEntry, FeatureState, Provider, ProviderRequest, RunMetrics, Station } from "./types.ts";
+import type { CheckResult, Config, ConversationEntry, FeatureState, Finding, Provider, ProviderRequest, RunMetrics, Station } from "./types.ts";
 
 export const productAgentVersion = 1;
+export const verifierVersion = 1;
+export const acceptanceVersion = 1;
 const docs: Station[] = ["intent", "spec", "plan", "test-plan"];
 
 export interface ProductContext {
@@ -126,11 +130,21 @@ export function sourceResolver(context: ProductContext): (quote: Quote) => Resol
   };
 }
 
-function request(context: ProductContext, kind: NonNullable<ProviderRequest["kind"]>, label: string, prompt: string, isolated: boolean) {
+// Isolated requests run tool-free in an empty scratch directory. They use the
+// verifier role unless `use` says otherwise (the acceptance judge is the
+// product agent itself, isolated).
+function request(
+  context: ProductContext,
+  kind: NonNullable<ProviderRequest["kind"]>,
+  label: string,
+  prompt: string,
+  isolated: boolean,
+  use: "author" | "verifier" = isolated ? "verifier" : "author",
+) {
   const role = isolated ? "review" as const : "author" as const;
   const cwd = isolated ? mkdtempSync(path.join(tmpdir(), "kitchen-product-verifier-")) : context.state.worktree;
   context.metrics?.promptBytes.push({ role: `${kind}-${label}`, sections: {}, total: Buffer.byteLength(prompt) });
-  const config = isolated ? productVerifierRole(context.config, context.station) : productAuthorRole(context.config, context.station);
+  const config = use === "verifier" ? productVerifierRole(context.config, context.station) : productAuthorRole(context.config, context.station);
   const run = async () => {
     if (context.signal?.aborted) throw new Error("Station cancelled.");
     try {
@@ -255,6 +269,8 @@ export interface CandidateFile {
   content: string;
 }
 export interface ExtractionResult {
+  // Located decisions from the first pass only, kept for evaluation.
+  firstPass: ExtractedDecision[];
   decisions: ExtractedDecision[];
   reasons: string[];
   escalate: boolean;
@@ -289,6 +305,7 @@ export async function extractDecisions(context: ProductContext, candidate: Candi
   const decisions: ExtractedDecision[] = [];
   const first = await request(context, "product-extract", "pass-1", [...base, "Return every product decision in decisions; omitted=[]."].join("\n\n"), true) as { decisions: ExtractedDecision[] };
   accept(first.decisions, decisions);
+  const firstPass = [...decisions];
   let completenessAdded = 0;
   let escalate = false;
   for (let pass = 1; pass <= 2; pass++) {
@@ -307,7 +324,7 @@ export async function extractDecisions(context: ProductContext, candidate: Candi
     accept(completeness.omitted, decisions);
   }
   if (reasons.length && !escalate) escalate = true;
-  return { decisions, reasons, escalate, completenessAdded };
+  return { firstPass, decisions, reasons, escalate, completenessAdded };
 }
 
 export interface AssessmentOutcome {
@@ -375,3 +392,69 @@ export function provenanceFrom(context: ProductContext, outcomes: AssessmentOutc
 
 export const isDocumentStation = (station: Station) => docs.includes(station);
 export const laterStations = (station: Station) => stationOrder.slice(stationOrder.indexOf(station) + 1);
+
+// ---------------------------------------------------------------------------
+// Acceptance verdict: would the product owner approve this candidate?
+
+export interface AcceptanceInput {
+  candidate: CandidateFile[];
+  findings: Finding[];
+  checks: CheckResult[];
+  // Candidate-decision assessment outcomes from this run, if any.
+  assessment?: Array<{ ref: string; outcome: string; statement: string; reasons?: string[] }>;
+  // Paths the candidate claims or changes, for runner-enforced human-only rules.
+  scopePaths: string[];
+}
+
+const severity: AcceptanceVerdictValue[] = ["approve", "revise", "escalate"];
+const atLeast = (verdict: AcceptanceVerdictValue, floor: AcceptanceVerdictValue) =>
+  severity.indexOf(verdict) >= severity.indexOf(floor) ? verdict : floor;
+
+// Facts the runner already knows decide the verdict wherever they apply; the
+// model can only make a verdict stricter, never looser.
+export function runnerFloor(context: ProductContext, input: AcceptanceInput): { floor: AcceptanceVerdictValue; forced: string[] } {
+  const forced: string[] = [];
+  let floor: AcceptanceVerdictValue = "approve";
+  const raise = (to: AcceptanceVerdictValue, reason: string) => {
+    floor = atLeast(floor, to);
+    forced.push(reason);
+  };
+  if (!gateReady(input.findings, input.checks, {}))
+    raise("revise", "Blocking findings or failed required checks prevent approval.");
+  if (context.station !== "unit-tests" && input.checks.some((check) => check.status === "expected-red"))
+    raise("revise", "RED never counts as passing final verification.");
+  const reserved = humanOnlyViolations(context.loaded.policy, { station: context.station, paths: input.scopePaths });
+  if (reserved.length)
+    raise("escalate", `Human-only rules apply: ${reserved.map((rule) => `${rule.id} (${rule.reason})`).join("; ")}`);
+  for (const item of input.assessment ?? []) {
+    if (item.outcome === "escalate") raise("escalate", `Candidate decision ${item.ref} needs a human: ${item.statement}`);
+    else if (item.outcome === "revise") raise("revise", `Candidate decision ${item.ref} is unsupported: ${item.statement}`);
+  }
+  return { floor, forced };
+}
+
+export async function acceptCandidate(context: ProductContext, input: AcceptanceInput): Promise<AcceptanceVerdict> {
+  const shown = input.candidate.map((file) => `FILE ${file.path}\n${numbered(file.content)}`).join("\n\n");
+  const output = await request(context, "product-acceptance", "verdict", [
+    rubricText("product-acceptance"),
+    boundaries,
+    sharedPromptContext(context),
+    `CANDIDATE AT ${context.station}:\n${shown || "none"}`,
+    `FINDINGS:\n${JSON.stringify(input.findings)}`,
+    `CHECKS (runner evidence):\n${JSON.stringify(input.checks.map(({ id, required, status, total, failed, reason }) => ({ id, required, status, total, failed, reason })))}`,
+    `CANDIDATE DECISION ASSESSMENT:\n${JSON.stringify(input.assessment ?? [])}`,
+  ].join("\n\n"), true, "author") as Omit<AcceptanceVerdict, "modelVerdict" | "forced">;
+  const { floor, forced } = runnerFloor(context, input);
+  // A rationale that cannot be checked cannot back an approval.
+  const resolve = sourceResolver(context);
+  const unverifiable = output.claims.flatMap((claim) => claim.quotes.filter((quote) => {
+    const source = resolve(quote);
+    return !source || !quoteMatches(source.text, quote);
+  }).map((quote) => `${claim.id}: ${quote.source}:${quote.startLine}-${quote.endLine}`));
+  let verdict = atLeast(output.verdict, floor);
+  if (verdict === "approve" && unverifiable.length) {
+    verdict = "escalate";
+    forced.push(`The approval rationale cites quotes that are not found verbatim (${unverifiable.join(", ")}).`);
+  }
+  return { ...output, verdict, modelVerdict: output.verdict, forced };
+}

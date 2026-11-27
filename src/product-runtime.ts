@@ -10,7 +10,9 @@ import {
   snapshotAuthority,
   type LoadedAuthority,
 } from "./product-authority.ts";
-import { answerQuestions, assessDecisions, extractDecisions, isDocumentStation, provenanceFrom, type CandidateFile, type ProductContext } from "./product-agent.ts";
+import { acceptCandidate, answerQuestions, assessDecisions, extractDecisions, isDocumentStation, provenanceFrom, type CandidateFile, type ProductContext } from "./product-agent.ts";
+import { mkdirSync, writeFileSync } from "node:fs";
+import path from "node:path";
 import { DecisionStore, foldDecisions, idempotencyKey, type EffectiveDecision } from "./product-decisions.ts";
 import { effectiveConversation, exposureFor, relevantView, viewChanges, visibleDecisions, type ViewContext } from "./product-view.ts";
 import type { Storage } from "./storage.ts";
@@ -479,6 +481,77 @@ export class ProductRuntime {
           : "Revise the candidate or confirm the decision as a human.",
       });
     record.findings.push(...findings);
+  }
+
+  // -------------------------------------------------------------------------
+  // Blind shadow verdicts
+
+  // The pinned policy's approval mode for a station. Phase 2 has no
+  // autonomous approval yet, so "product" stations run as shadow.
+  approvalMode(state: FeatureState, station: Station): "human" | "shadow" | "product" {
+    return this.loaded(state).policy.approval[station] ?? "human";
+  }
+
+  // Records the agent's acceptance verdict for a candidate that has reached
+  // awaiting-approval, before any human decision. Never blocks the station:
+  // a failed verdict call is recorded as shadow-skipped. Verdicts live only in
+  // the event log, so status, reports and documents never show them.
+  async shadowVerdict(
+    state: FeatureState,
+    station: Station,
+    record: StationRecord,
+    input: () => Promise<{ candidate: CandidateFile[]; scopePaths: string[] }>,
+    runDir: string,
+    options: ProductRunOptions,
+  ): Promise<void> {
+    const mode = this.approvalMode(state, station);
+    if (mode === "human") return;
+    const events = this.events(state);
+    const key = `verdict:${station}:${record.runId}`;
+    if (events.byKey(key) || events.byKey(`shadow-skipped:${station}:${record.runId}`)) return;
+    const assessment = events.byKey(`assessment:${station}:${record.runId}`)?.outcomes as
+      | Array<{ ref: string; outcome: string; statement: string; reasons?: string[] }> | undefined;
+    mkdirSync(runDir, { recursive: true });
+    const candidateFile = path.join(runDir, "shadow-candidate.json");
+    try {
+      const { candidate, scopePaths } = await input();
+      const snapshot = { candidate, findings: record.findings, checks: record.checks, assessment, scopePaths };
+      writeFileSync(candidateFile, JSON.stringify(snapshot, null, 2));
+      const config = this.config();
+      const files = new Set(await sourceFiles(state.worktree, state.feature));
+      const { loaded, visible } = this.view(state, station);
+      const context: ProductContext = {
+        state, station, config, provider: this.provider, runDir, loaded, view: visible, sourceFiles: files,
+        conversation: this.conversationFor(state, visible), signal: options.signal, metrics: options.metrics, onProgress: options.onProgress,
+      };
+      const verdict = await acceptCandidate(context, snapshot);
+      events.append({
+        type: "verdict", key, station, runId: record.runId, mode,
+        verdictId: hash(`${key}:${record.reviewFingerprint}`).slice(0, 16),
+        candidateFingerprint: record.reviewFingerprint, authorityId: state.authority!.id,
+        viewHash: record.productContext?.exposure.viewHash, extractionHash: record.productContext?.extractionHash,
+        verdict: verdict.verdict, modelVerdict: verdict.modelVerdict, forced: verdict.forced,
+        rationale: verdict.rationale, feedback: verdict.feedback, claims: verdict.claims, candidateFile,
+      });
+    } catch (error) {
+      if (options.signal?.aborted) throw error;
+      events.append({
+        type: "shadow-skipped", key: `shadow-skipped:${station}:${record.runId}`, station, runId: record.runId,
+        reason: error instanceof Error ? error.message : String(error), candidateFile,
+      });
+    }
+  }
+
+  // Links the human's decision to a candidate's shadow verdict, once.
+  // approved: accepted as is. revised: rerun with human feedback. rejected:
+  // superseded without approval or feedback. invalidated: went stale before a
+  // human decided (not a human judgment; excluded from agreement).
+  recordOutcome(state: FeatureState, station: Station, record: StationRecord | undefined, outcome: "approved" | "revised" | "rejected" | "invalidated"): void {
+    if (!record) return;
+    const events = this.events(state);
+    const verdict = events.byKey(`verdict:${station}:${record.runId}`) ?? events.byKey(`shadow-skipped:${station}:${record.runId}`);
+    if (!verdict) return;
+    events.append({ type: "outcome", key: `outcome:${station}:${record.runId}`, station, runId: record.runId, outcome });
   }
 
   // Approval-fingerprint input for product-context records: exposure and

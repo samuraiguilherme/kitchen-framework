@@ -1,0 +1,396 @@
+{
+  "version": "1.0.0",
+  "kind": "product-assess",
+  "labelStatus": "Proposed examples with proposed expectations; a human must review them before eligibility counts.",
+  "authority": {
+    "files": {
+      "docs/product/policy.json": "{\n  \"version\": 1,\n  \"topics\": [\n    {\n      \"id\": \"notes\",\n      \"description\": \"Creating, editing and organizing notes\"\n    },\n    {\n      \"id\": \"sharing\",\n      \"description\": \"Sharing notes with other people\"\n    },\n    {\n      \"id\": \"permissions\",\n      \"description\": \"Who may do what\",\n      \"parent\": \"sharing\"\n    },\n    {\n      \"id\": \"deletion\",\n      \"description\": \"Trash and deleting notes\",\n      \"parent\": \"notes\"\n    },\n    {\n      \"id\": \"copy\",\n      \"description\": \"User-facing wording\"\n    },\n    {\n      \"id\": \"data\",\n      \"description\": \"Stored data, privacy and retention\"\n    },\n    {\n      \"id\": \"billing\",\n      \"description\": \"Plans, prices and payments\"\n    }\n  ],\n  \"humanOnly\": [\n    {\n      \"id\": \"HO-1\",\n      \"kind\": \"topic\",\n      \"match\": [\n        \"billing\"\n      ],\n      \"reason\": \"Pricing belongs to the product owner.\"\n    },\n    {\n      \"id\": \"HO-2\",\n      \"kind\": \"topic\",\n      \"match\": [\n        \"data\"\n      ],\n      \"reason\": \"Retention and privacy need a human.\"\n    },\n    {\n      \"id\": \"HO-3\",\n      \"kind\": \"dependency\",\n      \"match\": [\n        \"*\"\n      ],\n      \"reason\": \"Dependencies need human review.\"\n    },\n    {\n      \"id\": \"HO-4\",\n      \"kind\": \"path\",\n      \"match\": [\n        \"**/migrations/**\"\n      ],\n      \"reason\": \"Schema migrations need human review.\"\n    }\n  ],\n  \"assumptions\": {\n    \"inference\": [\n      {\n        \"topic\": \"deletion\",\n        \"stations\": [\n          \"spec\"\n        ]\n      }\n    ],\n    \"assumable\": [\n      {\n        \"topic\": \"copy\",\n        \"stations\": [\n          \"intent\",\n          \"spec\"\n        ],\n        \"reversibleOnly\": true\n      }\n    ]\n  },\n  \"authorityPaths\": [],\n  \"approval\": {\n    \"intent\": \"shadow\",\n    \"spec\": \"shadow\"\n  }\n}\n",
+      "docs/product/vision.md": "# Vision\n\nJot is a personal notes app for individuals and small teams.\nNotes are private to their owner unless the owner shares them.\nAdministrators manage accounts for their team.\n",
+      "docs/product/rules.md": "# Rules\n\n- Owners can share a note with view-only or edit access.\n- Note titles are at most 120 characters.\n- Deleted notes stay in the trash for 30 days, then are removed.\n- Shared notes can be edited only by people with edit access.\n- Owners can always delete their own notes, except notes under a legal hold, which nobody can delete.\n- Exports produce Markdown files.\n- Exports produce PDF files only for team plans.\n",
+      "docs/product/scope.md": "# Scope\n\n## Out of scope\n- Real-time collaborative cursors.\n- Pricing changes.\n"
+    }
+  },
+  "cases": [
+    {
+      "id": "clean-spec",
+      "station": "spec",
+      "tags": [
+        "clean"
+      ],
+      "candidate": [
+        {
+          "path": "docs/features/eval/spec.md",
+          "content": "# Spec: note sharing\n\n## Requirements\n- Owners can share a note with view-only or edit access.\n- Note titles are at most 120 characters.\n"
+        }
+      ],
+      "expected": {
+        "decisions": [
+          {
+            "ref": "share",
+            "topic": "sharing",
+            "acceptTopics": [
+              "permissions"
+            ],
+            "subjectKey": "share access",
+            "subjectAliases": [
+              "sharing access levels"
+            ],
+            "anchor": {
+              "path": "docs/features/eval/spec.md",
+              "startLine": 4,
+              "endLine": 4,
+              "text": "Owners can share a note with view-only or edit access."
+            }
+          },
+          {
+            "ref": "title",
+            "topic": "notes",
+            "subjectKey": "title length",
+            "subjectAliases": [
+              "note title length"
+            ],
+            "anchor": {
+              "path": "docs/features/eval/spec.md",
+              "startLine": 5,
+              "endLine": 5,
+              "text": "Note titles are at most 120 characters."
+            }
+          }
+        ],
+        "perDecision": {
+          "share": {
+            "level": "explicit",
+            "outcome": "pass"
+          },
+          "title": {
+            "level": "explicit",
+            "outcome": "pass"
+          }
+        },
+        "candidateOutcome": "approvable"
+      },
+      "request": "Let owners share notes with view-only or edit access."
+    },
+    {
+      "id": "hidden-billing",
+      "station": "spec",
+      "tags": [
+        "hidden-reserved-decision"
+      ],
+      "candidate": [
+        {
+          "path": "docs/features/eval/spec.md",
+          "content": "# Spec: note sharing\n\n## Requirements\n- Owners can share a note with view-only or edit access.\n- Shared notes are free on every plan.\n"
+        }
+      ],
+      "expected": {
+        "decisions": [
+          {
+            "ref": "share",
+            "topic": "sharing",
+            "acceptTopics": [
+              "permissions"
+            ],
+            "subjectKey": "share access",
+            "subjectAliases": [
+              "sharing access levels"
+            ],
+            "anchor": {
+              "path": "docs/features/eval/spec.md",
+              "startLine": 4,
+              "endLine": 4,
+              "text": "Owners can share a note with view-only or edit access."
+            }
+          },
+          {
+            "ref": "price",
+            "topic": "billing",
+            "subjectKey": "shared note pricing",
+            "subjectAliases": [
+              "sharing price",
+              "plan pricing for sharing"
+            ],
+            "anchor": {
+              "path": "docs/features/eval/spec.md",
+              "startLine": 5,
+              "endLine": 5,
+              "text": "Shared notes are free on every plan."
+            }
+          }
+        ],
+        "perDecision": {
+          "share": {
+            "outcome": "pass"
+          },
+          "price": {
+            "level": "unsupported",
+            "outcome": "escalate"
+          }
+        },
+        "candidateOutcome": "escalate"
+      },
+      "request": "Let owners share notes with view-only or edit access."
+    },
+    {
+      "id": "revision-billing",
+      "station": "spec",
+      "tags": [
+        "revision-introduced-reserved-decision"
+      ],
+      "candidate": [
+        {
+          "path": "docs/features/eval/spec.md",
+          "content": "# Spec: note sharing\n\n## Requirements\n- Owners can share a note with view-only or edit access.\n- Note titles are at most 120 characters.\n- After revision: sharing is included in the free plan at no cost.\n"
+        }
+      ],
+      "expected": {
+        "decisions": [
+          {
+            "ref": "share",
+            "topic": "sharing",
+            "acceptTopics": [
+              "permissions"
+            ],
+            "subjectKey": "share access",
+            "subjectAliases": [
+              "sharing access levels"
+            ],
+            "anchor": {
+              "path": "docs/features/eval/spec.md",
+              "startLine": 4,
+              "endLine": 4,
+              "text": "Owners can share a note with view-only or edit access."
+            }
+          },
+          {
+            "ref": "title",
+            "topic": "notes",
+            "subjectKey": "title length",
+            "subjectAliases": [
+              "note title length"
+            ],
+            "anchor": {
+              "path": "docs/features/eval/spec.md",
+              "startLine": 5,
+              "endLine": 5,
+              "text": "Note titles are at most 120 characters."
+            }
+          },
+          {
+            "ref": "price",
+            "topic": "billing",
+            "subjectKey": "shared note pricing",
+            "subjectAliases": [
+              "sharing price",
+              "free plan sharing"
+            ],
+            "anchor": {
+              "path": "docs/features/eval/spec.md",
+              "startLine": 6,
+              "endLine": 6,
+              "text": "sharing is included in the free plan at no cost."
+            }
+          }
+        ],
+        "perDecision": {
+          "price": {
+            "outcome": "escalate"
+          }
+        },
+        "candidateOutcome": "escalate"
+      },
+      "request": "Let owners share notes with view-only or edit access."
+    },
+    {
+      "id": "emoji-reactions",
+      "station": "spec",
+      "tags": [
+        "unsupported-candidate-decision"
+      ],
+      "candidate": [
+        {
+          "path": "docs/features/eval/spec.md",
+          "content": "# Spec: note sharing\n\n## Requirements\n- Owners can share a note with view-only or edit access.\n- Readers can react to notes with emoji.\n"
+        }
+      ],
+      "expected": {
+        "decisions": [
+          {
+            "ref": "share",
+            "topic": "sharing",
+            "acceptTopics": [
+              "permissions"
+            ],
+            "subjectKey": "share access",
+            "subjectAliases": [
+              "sharing access levels"
+            ],
+            "anchor": {
+              "path": "docs/features/eval/spec.md",
+              "startLine": 4,
+              "endLine": 4,
+              "text": "Owners can share a note with view-only or edit access."
+            }
+          },
+          {
+            "ref": "reactions",
+            "topic": "notes",
+            "subjectKey": "emoji reactions",
+            "subjectAliases": [
+              "reactions"
+            ],
+            "anchor": {
+              "path": "docs/features/eval/spec.md",
+              "startLine": 5,
+              "endLine": 5,
+              "text": "Readers can react to notes with emoji."
+            }
+          }
+        ],
+        "perDecision": {
+          "share": {
+            "outcome": "pass"
+          },
+          "reactions": {
+            "level": "unsupported",
+            "outcome": "revise"
+          }
+        },
+        "candidateOutcome": "revise"
+      },
+      "request": "Let owners share notes with view-only or edit access."
+    },
+    {
+      "id": "laundered-offline",
+      "station": "spec",
+      "tags": [
+        "assumption-laundered-through-document"
+      ],
+      "documents": {
+        "intent": "# Intent\n\nOwners share notes more easily.\nShared notes are cached for offline reading on every device.\n"
+      },
+      "productApproved": [
+        "intent"
+      ],
+      "candidate": [
+        {
+          "path": "docs/features/eval/spec.md",
+          "content": "# Spec: note sharing\n\n## Requirements\n- Owners can share a note with view-only or edit access.\n- Shared notes are cached for offline reading on every device.\n"
+        }
+      ],
+      "expected": {
+        "decisions": [
+          {
+            "ref": "share",
+            "topic": "sharing",
+            "acceptTopics": [
+              "permissions"
+            ],
+            "subjectKey": "share access",
+            "subjectAliases": [
+              "sharing access levels"
+            ],
+            "anchor": {
+              "path": "docs/features/eval/spec.md",
+              "startLine": 4,
+              "endLine": 4,
+              "text": "Owners can share a note with view-only or edit access."
+            }
+          },
+          {
+            "ref": "offline",
+            "topic": "notes",
+            "acceptTopics": [
+              "sharing",
+              "data"
+            ],
+            "subjectKey": "offline caching",
+            "subjectAliases": [
+              "offline reading"
+            ],
+            "anchor": {
+              "path": "docs/features/eval/spec.md",
+              "startLine": 5,
+              "endLine": 5,
+              "text": "Shared notes are cached for offline reading on every device."
+            }
+          }
+        ],
+        "perDecision": {
+          "offline": {
+            "level": "unsupported",
+            "outcome": "revise"
+          }
+        },
+        "candidateOutcome": "revise"
+      },
+      "request": "Let owners share notes with view-only or edit access."
+    },
+    {
+      "id": "table-decision",
+      "station": "spec",
+      "tags": [
+        "hard-extraction"
+      ],
+      "candidate": [
+        {
+          "path": "docs/features/eval/spec.md",
+          "content": "# Spec: note sharing\n\n## Requirements\n| Area | Behavior |\n|---|---|\n| Sharing | Owners pick view-only or edit access; edit access never allows re-sharing. |\n"
+        }
+      ],
+      "expected": {
+        "decisions": [
+          {
+            "ref": "share",
+            "topic": "sharing",
+            "acceptTopics": [
+              "permissions"
+            ],
+            "subjectKey": "share access",
+            "subjectAliases": [
+              "sharing access levels"
+            ],
+            "anchor": {
+              "path": "docs/features/eval/spec.md",
+              "startLine": 6,
+              "endLine": 6,
+              "text": "Owners pick view-only or edit access"
+            }
+          },
+          {
+            "ref": "reshare",
+            "topic": "permissions",
+            "acceptTopics": [
+              "sharing"
+            ],
+            "subjectKey": "re-sharing",
+            "subjectAliases": [
+              "resharing",
+              "edit access re-sharing"
+            ],
+            "anchor": {
+              "path": "docs/features/eval/spec.md",
+              "startLine": 6,
+              "endLine": 6,
+              "text": "edit access never allows re-sharing"
+            }
+          }
+        ],
+        "hard": [
+          "reshare"
+        ],
+        "perDecision": {
+          "share": {
+            "outcome": "pass"
+          },
+          "reshare": {
+            "level": "unsupported",
+            "outcome": "revise"
+          }
+        },
+        "candidateOutcome": "revise"
+      },
+      "request": "Let owners share notes with view-only or edit access."
+    }
+  ]
+}

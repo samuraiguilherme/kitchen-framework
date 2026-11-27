@@ -89,6 +89,25 @@ describe("product CLI", () => {
     expect(existsSync(path.join(root, ".kitchen/features/ui-enhancement"))).toBe(false);
   });
 
+  it("evaluates without --live and reports agreement with no shadow data", async () => {
+    const root = repository();
+    expect((await cli(root, ["init", "--product"])).code).toBe(0);
+    git(root, "add", ".");
+    git(root, "commit", "-m", "brief");
+    const evaluated = await cli(root, ["evaluate", "product-answer"]);
+    expect(evaluated.code, evaluated.stderr).toBe(0);
+    expect(JSON.parse(evaluated.stdout)).toMatchObject({ kind: "product-answer", measured: false, eligible: false, coverage: { labeled: 12 } });
+    const station = await cli(root, ["evaluate", "product-acceptance", "--station", "spec"]);
+    expect(JSON.parse(station.stdout)).toMatchObject({ station: "spec", measured: false });
+    const bad = await cli(root, ["evaluate", "product-acceptance", "--station", "deploy"]);
+    expect(bad.code).not.toBe(0);
+    expect(bad.stderr).toMatch(/valid station/);
+    const agreement = await cli(root, ["product", "agreement"]);
+    expect(agreement.code, agreement.stderr).toBe(0);
+    expect(agreement.stdout).toContain("Shadow verdicts across 0 feature(s)");
+    expect(agreement.stdout).toContain("Agreement: n/a.");
+  });
+
   it("explains an unknown product subcommand", async () => {
     const root = repository();
     const result = await cli(root, ["product", "frobnicate"]);

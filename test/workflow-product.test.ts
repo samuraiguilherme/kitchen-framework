@@ -24,6 +24,7 @@ interface Options {
   extract?: (request: Request) => unknown;
   assess?: (request: Request) => unknown;
   support?: (request: Request) => unknown;
+  acceptance?: (request: Request) => unknown;
   stations?: Parameters<typeof fixture>[1];
 }
 
@@ -66,6 +67,12 @@ function productFixture(options: Options = {}) {
     if (request.kind === "product-extract")
       return options.extract?.(request) ?? { decisions: [], omitted: [] };
     if (request.kind === "product-assess") return options.assess?.(request) ?? { assessments: [] };
+    if (request.kind === "product-acceptance") {
+      // The acceptance judge is the product agent, isolated and tool-free.
+      expect(request).toMatchObject({ isolated: true, noTools: true, role: "review" });
+      expect(readdirSync(request.cwd)).toEqual([]);
+      return options.acceptance?.(request) ?? { verdict: "approve", feedback: "", rationale: "Matches the brief.", claims: [] };
+    }
     if (request.role === "author") {
       const count = (authorCalls[request.station] = (authorCalls[request.station] ?? 0) + 1);
       const questions = options.questions?.(request, count) ?? [];
@@ -381,5 +388,102 @@ describe("product agent workflow", () => {
     const last = calls.filter((call) => call.role === "author" && !call.kind && call.station === "intent").at(-1)!;
     expect(last.prompt).not.toContain("The answer is 42 for every caller.");
     expect(await kitchen.report("answer")).toContain("LD-1 (obsolete)");
+  });
+});
+
+describe("blind shadow verdicts", () => {
+  const verdicts = (events: () => Array<Record<string, unknown>>) => events().filter((event) => event.type === "verdict");
+  const outcomes = (events: () => Array<Record<string, unknown>>) =>
+    events().filter((event) => event.type === "outcome").map((event) => `${event.station}:${event.outcome}`);
+
+  it("records a hidden verdict before the human decides, then links the approval", async () => {
+    const { kitchen, events, root } = productFixture();
+    await kitchen.start("answer", { request: "Return 42." });
+    const state = await kitchen.run("answer", "intent");
+    expect(state.stations.intent?.status).toBe("awaiting-approval");
+    const [verdict] = verdicts(events);
+    expect(verdict).toMatchObject({ station: "intent", verdict: "approve", mode: "shadow", runId: state.stations.intent!.runId });
+    expect(verdict!.candidateFingerprint).toBe(state.stations.intent!.reviewFingerprint);
+    // Hidden from state, status output and reports.
+    expect(JSON.stringify(state)).not.toContain("Matches the brief.");
+    expect(await kitchen.report("answer")).not.toContain("Matches the brief.");
+    expect(outcomes(events)).toEqual([]);
+    await kitchen.approve("answer", "intent", { actor: "chef" });
+    expect(outcomes(events)).toEqual(["intent:approved"]);
+    const { shadowAgreement } = await import("../src/product-agreement.ts");
+    expect(shadowAgreement(root).matrix.approve.approved).toBe(1);
+  });
+
+  it("links revised, rejected and invalidated candidates too", async () => {
+    const { kitchen, events, root } = productFixture({ acceptance: () => ({ verdict: "revise", feedback: "Tighten AC-1.", rationale: "r", claims: [] }) });
+    await kitchen.start("answer", { request: "Return 42." });
+    await kitchen.run("answer", "intent");
+    await kitchen.run("answer", "intent", { feedback: "Mention callers." });
+    await kitchen.run("answer", "intent");
+    expect(outcomes(events)).toEqual(["intent:revised", "intent:rejected"]);
+    writeBrief(root, samplePolicy({ authorityPaths: [] }));
+    git(root, "commit", "-am", "brief v2");
+    await kitchen.adopt("answer", "HEAD", "chef");
+    await kitchen.run("answer", "intent");
+    expect(outcomes(events)).toEqual(["intent:revised", "intent:rejected", "intent:invalidated"]);
+    const { shadowAgreement } = await import("../src/product-agreement.ts");
+    const report = shadowAgreement(root);
+    expect(report).toMatchObject({ invalidated: 1, agreement: 1 });
+    expect(report.matrix.revise).toEqual({ approved: 0, revised: 1, rejected: 1 });
+    expect(report.pending).toHaveLength(1);
+  });
+
+  it("a failed verdict call is recorded as skipped and never blocks the station", async () => {
+    const { kitchen, events } = productFixture({ acceptance: () => { throw new Error("judge unavailable"); } });
+    await kitchen.start("answer", { request: "Return 42." });
+    const state = await kitchen.run("answer", "intent");
+    expect(state.stations.intent?.status).toBe("awaiting-approval");
+    expect(events().find((event) => event.type === "shadow-skipped")).toMatchObject({ reason: expect.stringContaining("judge unavailable") });
+    await kitchen.approve("answer", "intent", { actor: "chef" });
+    expect(outcomes(events)).toEqual(["intent:approved"]);
+  });
+
+  it("human-mode stations get no verdict, and runner rules override the judge", async () => {
+    const line = documents.spec!.split("\n").findIndex((text) => text.includes("Return 42.")) + 1;
+    const { kitchen, events, calls } = productFixture({
+      extract: (request) => request.prompt.includes("Completeness pass")
+        ? { decisions: [], omitted: [] }
+        : { decisions: [{ ref: "d1", topic: "billing", subject: "price", statement: "Return 42.", location: { path: "docs/features/answer/spec.md", startLine: line, endLine: line, text: "Return 42." } }], omitted: [] },
+      assess: () => ({ assessments: [{ ref: "d1", topic: "billing", subject: "price", appliesTo: { topics: ["billing"], global: false }, claims: [], conflicts: [] }] }),
+    });
+    await kitchen.start("answer", { request: "Return 42." });
+    await kitchen.run("answer", "intent");
+    await kitchen.approve("answer", "intent", { actor: "chef" });
+    await kitchen.run("answer", "spec");
+    const spec = verdicts(events).find((event) => event.station === "spec")!;
+    // The judge said approve; the reserved candidate decision forces escalate.
+    expect(spec).toMatchObject({ modelVerdict: "approve", verdict: "escalate" });
+    expect((spec.forced as string[])[0]).toMatch(/needs a human/);
+    await kitchen.approve("answer", "spec", { actor: "chef" });
+    // plan is "human" in the sample policy: no acceptance call at all.
+    const before = calls.filter((call) => call.kind === "product-acceptance").length;
+    await kitchen.run("answer", "plan");
+    expect(calls.filter((call) => call.kind === "product-acceptance")).toHaveLength(before);
+    expect(verdicts(events).some((event) => event.station === "plan")).toBe(false);
+  });
+
+  it("exports disagreements as labelled acceptance cases", async () => {
+    const { kitchen, root } = productFixture();
+    await kitchen.start("answer", { request: "Return 42." });
+    await kitchen.run("answer", "intent");
+    await kitchen.run("answer", "intent", { feedback: "Not ready." });
+    const { exportDisagreements, shadowAgreement } = await import("../src/product-agreement.ts");
+    const report = shadowAgreement(root);
+    expect(report.falseApprovals).toHaveLength(1);
+    const file = path.join(root, "disagreements.json");
+    expect(exportDisagreements(root, report, file)).toBe(1);
+    const dataset = JSON.parse(readFileSync(file, "utf8"));
+    expect(dataset.cases[0]).toMatchObject({
+      station: "intent", label: "revise", request: "Return 42.", tags: ["shadow-disagreement", "agent-approve", "human-revised"],
+    });
+    expect(dataset.cases[0].authority.files["docs/product/policy.json"]).toBeDefined();
+    expect(dataset.cases[0].candidate[0].content).toContain("# Answer");
+    const { readDataset } = await import("../src/evaluate-product.ts");
+    expect(readDataset(file, "product-acceptance").cases).toHaveLength(1);
   });
 });

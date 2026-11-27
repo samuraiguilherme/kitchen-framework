@@ -741,6 +741,9 @@ export class Kitchen {
           this.storage.save(state);
         }
       }
+      if (productActive && pending)
+        this.product.recordOutcome(state, station, pending,
+          pending.status === "stale" ? "invalidated" : options.feedback?.trim() ? "revised" : "rejected");
       if (options.feedback?.trim())
         state.conversation.push({
           role: "operator",
@@ -977,6 +980,11 @@ export class Kitchen {
           options.onProgress,
         );
         this.storage.save(state);
+        if (productActive)
+          await timed(metrics, "shadow verdict", () => this.product.shadowVerdict(state, station, record, async () => ({
+            candidate: await this.productCandidate(state, station, record),
+            scopePaths: station === "plan" ? record.output?.allowedPaths ?? [] : await this.changedPaths(state, station),
+          }), path.join(runDir, "product"), options), options.onProgress);
         return state;
       } catch (error) {
         delete record.authorSession;
@@ -1083,11 +1091,22 @@ export class Kitchen {
       }));
     const paths = this.contracts(state).allowedPaths;
     if (!paths.length) return [];
+    const report = station === "verify" && existsSync(safePath(state.worktree, this.document(state, "verification")))
+      ? [{ path: this.document(state, "verification"), content: readFileSync(safePath(state.worktree, this.document(state, "verification")), "utf8") }]
+      : [];
     const diff = await git(state.worktree, "diff", state.baseCommit, "--", ...paths);
     const untracked = (await git(state.worktree, "ls-files", "--others", "--exclude-standard", "-z", "--", ...paths))
       .split("\0").filter(Boolean)
       .map((file) => `NEW FILE ${file}\n${readFileSync(safePath(state.worktree, file), "utf8")}`);
-    return [{ path: "CANDIDATE.diff", content: [diff, ...untracked].filter(Boolean).join("\n") }];
+    return [{ path: "CANDIDATE.diff", content: [diff, ...untracked].filter(Boolean).join("\n") }, ...report];
+  }
+  // Files the candidate changes relative to the pinned base, for the
+  // runner-enforced human-only path and dependency rules.
+  private async changedPaths(state: FeatureState, station: Station): Promise<string[]> {
+    if (docs.includes(station) && station !== "plan") return [];
+    const changed = (await git(state.worktree, "diff", "--name-only", "-z", state.baseCommit)).split("\0").filter(Boolean);
+    const untracked = (await git(state.worktree, "ls-files", "--others", "--exclude-standard", "-z")).split("\0").filter(Boolean);
+    return [...new Set([...changed, ...untracked])].filter((file) => !file.startsWith(`docs/features/${state.feature}/`)).sort();
   }
   async adopt(feature: string, ref: string, actor: string): Promise<{ state: FeatureState; staled: string[] }> {
     if (!actor.trim()) throw new Error("Adopting a product authority requires --actor.");
@@ -1542,6 +1561,7 @@ export class Kitchen {
       reviewMinutes: options.reviewMinutes,
     };
     record.status = "approved";
+    if (this.product.active(state)) this.product.recordOutcome(state, station, record, "approved");
     this.storage.save(state);
     return state;
   }
@@ -1784,6 +1804,9 @@ export class Kitchen {
       const bodyFile = path.join(dir, "pr-body.md");
       writeFileSync(bodyFile, preview.body);
       if (options.preview) {
+        const previous = state.stations.publish;
+        if (previous && this.product.active(state))
+          this.product.recordOutcome(state, "publish", previous, previous.status === "stale" ? "invalidated" : "rejected");
         const record = this.record();
         record.summary = "Exact PR preview prepared; no remote writes.";
         record.artifactFiles = [...docs, "verification"].map((s) =>
@@ -1835,6 +1858,11 @@ export class Kitchen {
           record.status = "awaiting-approval";
           record.reviewFingerprint = await this.fingerprint(state, "publish");
           this.storage.save(state);
+          if (this.product.active(state))
+            await this.product.shadowVerdict(state, "publish", record, async () => ({
+              candidate: [{ path: "publication-preview.md", content: readFileSync(previewFile, "utf8") }],
+              scopePaths: await this.changedPaths(state, "publish"),
+            }), path.join(dir, "runs", record.runId, "product"), options);
           return { ...preview, diff: diff + "\n" + untrackedDiff, previewFile };
         } catch (error) {
           record.status = "failed";

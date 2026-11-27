@@ -111,6 +111,16 @@ export interface SupportVerdict {
   coverage: "complete" | "incomplete";
   reason: string;
 }
+export type AcceptanceVerdictValue = "approve" | "revise" | "escalate";
+export interface AcceptanceVerdict {
+  // The final verdict after runner rules; modelVerdict is what the agent said.
+  verdict: AcceptanceVerdictValue;
+  modelVerdict: AcceptanceVerdictValue;
+  forced: string[];
+  feedback: string;
+  rationale: string;
+  claims: Claim[];
+}
 export interface ComplianceVerdict {
   verdict: "compliant" | "violation" | "uncertain";
   refs: string[];

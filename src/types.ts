@@ -318,7 +318,8 @@ export interface ProviderRequest {
     | "product-extract"
     | "product-assess"
     | "product-support"
-    | "product-compliance";
+    | "product-compliance"
+    | "product-acceptance";
   // Isolated requests run tool-free in an empty scratch directory without
   // inherited repository instructions or session reuse.
   isolated?: boolean;

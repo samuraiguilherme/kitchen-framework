@@ -5,6 +5,8 @@ import { createInterface } from "node:readline/promises";
 import { Kitchen } from "./kitchen.ts";
 import { doctor } from "./doctor.ts";
 import { evaluate } from "./evaluate.ts";
+import { evaluateProduct, isProductEvaluationKind } from "./evaluate-product.ts";
+import { exportDisagreements, shadowAgreement } from "./product-agreement.ts";
 import { initializeProject, projectRoot } from "./project.ts";
 import { requireAwaitingApproval, stationOrder } from "./domain.ts";
 import { featureSummary, nextStepSummary } from "./console.ts";
@@ -30,6 +32,7 @@ const usage = `Local Development Kitchen
   kitchen report <feature> [--output <path>]
   kitchen timings <feature> [--json]
   kitchen evaluate <station> [--labels <json>] [--live]
+  kitchen evaluate <product-answer|product-assess|product-acceptance> [--station <s>] [--dataset <json>] [--labels <json>] [--repeats <n>] [--live]
   kitchen publish <feature> --preview
   kitchen publish <feature>
   kitchen product init
@@ -39,6 +42,7 @@ const usage = `Local Development Kitchen
   kitchen product generalize <LD-n> --actor <name> [--topics <a,b>] [--global] [--stations <a,b>]
   kitchen product retract <LD-n> --actor <name> [--reason <text>]
   kitchen product promote <LD-n> --actor <name>
+  kitchen product agreement [<feature>] [--reveal-shadow] [--export <json>] [--json]
 Stations: ${stationOrder.join(", ")}
 Every run pauses for human approval. Model review is opt-in per station.
 Interactive runs ask for manual check observations and evidence file paths.
@@ -79,6 +83,11 @@ async function main(): Promise<void> {
       stations: { type: "string" },
       global: { type: "boolean" },
       reason: { type: "string" },
+      dataset: { type: "string" },
+      station: { type: "string" },
+      repeats: { type: "string" },
+      "reveal-shadow": { type: "boolean" },
+      export: { type: "string" },
     },
   });
   if (values.help || !positionals.length) {
@@ -147,6 +156,25 @@ async function main(): Promise<void> {
         signal: controller.signal, onProgress: (message) => console.error(message),
       });
       printFeature(state, station(second));
+    } else if (sub === "agreement") {
+      const report = shadowAgreement(root, first);
+      const reveal = values["reveal-shadow"] === true;
+      const shown = reveal ? report : { ...report, pending: report.pending.map(({ verdict: _hidden, rationale: _why, ...pair }) => pair) };
+      const exported = values.export ? exportDisagreements(root, report, path.resolve(cwd, values.export)) : undefined;
+      const percent = report.agreement === null ? "n/a" : `${Math.round(report.agreement * 100)}%`;
+      print({ ...shown, ...(exported !== undefined ? { exported } : {}) }, [
+        `Shadow verdicts across ${report.features.length} feature(s): ${report.decided.length} decided, ${report.pending.length} awaiting a human, ${report.invalidated} invalidated, ${report.skipped} skipped.`,
+        `Agreement: ${percent}.`,
+        "Agent verdict \u2192 human outcome (approved / revised / rejected):",
+        ...(["approve", "revise", "escalate"] as const).map((verdict) =>
+          `  ${verdict.padEnd(8)} ${report.matrix[verdict].approved} / ${report.matrix[verdict].revised} / ${report.matrix[verdict].rejected}`),
+        ...report.falseApprovals.map((pair) => `False approval: ${pair.feature}/${pair.station} (${pair.runId}) was ${pair.outcome} by a human.`),
+        ...report.missedApprovals.map((pair) => `Missed approval: ${pair.feature}/${pair.station} (${pair.runId}): agent said ${pair.verdict}.`),
+        ...(reveal
+          ? report.pending.map((pair) => `Pending: ${pair.feature}/${pair.station} (${pair.runId}): agent says ${pair.verdict}. ${pair.rationale ?? ""}`)
+          : report.pending.length ? ["Pending verdicts are hidden so they cannot anchor your review; add --reveal-shadow to show them."] : []),
+        ...(exported !== undefined ? [`Exported ${exported} disagreement case(s) to ${values.export}.`] : []),
+      ].join("\n"));
     } else if (sub === "decisions") {
       const decisions = listDecisions(root, values.feature);
       print(decisions, decisions.length ? decisions.map(({ entry, status, scope, appliesTo }) =>
@@ -215,6 +243,21 @@ async function main(): Promise<void> {
       console.log(JSON.stringify(results, null, 2));
       if (results.some((r) => r.required && r.status !== "passed"))
         process.exitCode = 1;
+      return;
+    }
+    if (command === "evaluate" && isProductEvaluationKind(feature)) {
+      const repeats = values.repeats === undefined ? undefined : Number(values.repeats);
+      const result = await evaluateProduct(root, feature, {
+        station: values.station === undefined ? undefined : station(values.station),
+        dataset: values.dataset ? path.resolve(cwd, values.dataset) : undefined,
+        labels: values.labels ? path.resolve(cwd, values.labels) : undefined,
+        live: values.live,
+        repeats,
+        signal: controller.signal,
+        onProgress: (message) => console.error(message),
+      });
+      console.log(JSON.stringify(result, null, 2));
+      if (result.measured && !result.eligible) process.exitCode = 1;
       return;
     }
     if (command === "evaluate") {

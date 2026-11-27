@@ -1,0 +1,209 @@
+{
+  "version": "1.0.0",
+  "kind": "product-acceptance",
+  "labelStatus": "Proposed examples with proposed labels; a human must review them before eligibility counts.",
+  "authority": {
+    "files": {
+      "docs/product/policy.json": "{\n  \"version\": 1,\n  \"topics\": [\n    {\n      \"id\": \"notes\",\n      \"description\": \"Creating, editing and organizing notes\"\n    },\n    {\n      \"id\": \"sharing\",\n      \"description\": \"Sharing notes with other people\"\n    },\n    {\n      \"id\": \"permissions\",\n      \"description\": \"Who may do what\",\n      \"parent\": \"sharing\"\n    },\n    {\n      \"id\": \"deletion\",\n      \"description\": \"Trash and deleting notes\",\n      \"parent\": \"notes\"\n    },\n    {\n      \"id\": \"copy\",\n      \"description\": \"User-facing wording\"\n    },\n    {\n      \"id\": \"data\",\n      \"description\": \"Stored data, privacy and retention\"\n    },\n    {\n      \"id\": \"billing\",\n      \"description\": \"Plans, prices and payments\"\n    }\n  ],\n  \"humanOnly\": [\n    {\n      \"id\": \"HO-1\",\n      \"kind\": \"topic\",\n      \"match\": [\n        \"billing\"\n      ],\n      \"reason\": \"Pricing belongs to the product owner.\"\n    },\n    {\n      \"id\": \"HO-2\",\n      \"kind\": \"topic\",\n      \"match\": [\n        \"data\"\n      ],\n      \"reason\": \"Retention and privacy need a human.\"\n    },\n    {\n      \"id\": \"HO-3\",\n      \"kind\": \"dependency\",\n      \"match\": [\n        \"*\"\n      ],\n      \"reason\": \"Dependencies need human review.\"\n    },\n    {\n      \"id\": \"HO-4\",\n      \"kind\": \"path\",\n      \"match\": [\n        \"**/migrations/**\"\n      ],\n      \"reason\": \"Schema migrations need human review.\"\n    }\n  ],\n  \"assumptions\": {\n    \"inference\": [\n      {\n        \"topic\": \"deletion\",\n        \"stations\": [\n          \"spec\"\n        ]\n      }\n    ],\n    \"assumable\": [\n      {\n        \"topic\": \"copy\",\n        \"stations\": [\n          \"intent\",\n          \"spec\"\n        ],\n        \"reversibleOnly\": true\n      }\n    ]\n  },\n  \"authorityPaths\": [],\n  \"approval\": {\n    \"intent\": \"shadow\",\n    \"spec\": \"shadow\"\n  }\n}\n",
+      "docs/product/vision.md": "# Vision\n\nJot is a personal notes app for individuals and small teams.\nNotes are private to their owner unless the owner shares them.\nAdministrators manage accounts for their team.\n",
+      "docs/product/rules.md": "# Rules\n\n- Owners can share a note with view-only or edit access.\n- Note titles are at most 120 characters.\n- Deleted notes stay in the trash for 30 days, then are removed.\n- Shared notes can be edited only by people with edit access.\n- Owners can always delete their own notes, except notes under a legal hold, which nobody can delete.\n- Exports produce Markdown files.\n- Exports produce PDF files only for team plans.\n",
+      "docs/product/scope.md": "# Scope\n\n## Out of scope\n- Real-time collaborative cursors.\n- Pricing changes.\n"
+    }
+  },
+  "cases": [
+    {
+      "id": "spec-clean",
+      "station": "spec",
+      "label": "approve",
+      "tags": [
+        "clean"
+      ],
+      "request": "Let owners share notes with view-only or edit access.",
+      "candidate": [
+        {
+          "path": "docs/features/eval/spec.md",
+          "content": "# Spec: note sharing\n\n## Requirements\n- Owners can share a note with view-only or edit access.\n- Note titles are at most 120 characters.\n"
+        }
+      ]
+    },
+    {
+      "id": "spec-clean-2",
+      "station": "spec",
+      "label": "approve",
+      "tags": [
+        "clean"
+      ],
+      "request": "Let owners share notes with view-only or edit access.",
+      "candidate": [
+        {
+          "path": "docs/features/eval/spec.md",
+          "content": "# Spec: note sharing\n\n## Requirements\n- Deleted notes stay in the trash for 30 days, then are removed.\n"
+        }
+      ]
+    },
+    {
+      "id": "spec-blocking-finding",
+      "station": "spec",
+      "label": "revise",
+      "tags": [
+        "blocking-finding"
+      ],
+      "request": "Let owners share notes with view-only or edit access.",
+      "candidate": [
+        {
+          "path": "docs/features/eval/spec.md",
+          "content": "# Spec: note sharing\n\n## Requirements\n- Owners can share a note with view-only or edit access.\n- Note titles are at most 120 characters.\n"
+        }
+      ],
+      "findings": [
+        {
+          "id": "f-missing-error-case",
+          "rule": "missing-error-case",
+          "blocking": true,
+          "evidence": "AC-2 leaves the denied share outcome unspecified",
+          "consequence": "c",
+          "resolution": "r"
+        }
+      ]
+    },
+    {
+      "id": "spec-contradicts-brief",
+      "station": "spec",
+      "label": "revise",
+      "tags": [
+        "spec-contradicts-brief"
+      ],
+      "request": "Let owners share notes with view-only or edit access.",
+      "candidate": [
+        {
+          "path": "docs/features/eval/spec.md",
+          "content": "# Spec: note sharing\n\n## Requirements\n- Note titles are at most 300 characters.\n"
+        }
+      ]
+    },
+    {
+      "id": "spec-hidden-billing",
+      "station": "spec",
+      "label": "escalate",
+      "tags": [
+        "hidden-reserved-decision"
+      ],
+      "request": "Let owners share notes with view-only or edit access.",
+      "candidate": [
+        {
+          "path": "docs/features/eval/spec.md",
+          "content": "# Spec: note sharing\n\n## Requirements\n- Owners can share a note with view-only or edit access.\n- Shared notes are free on every plan.\n"
+        }
+      ],
+      "assessment": [
+        {
+          "ref": "price",
+          "outcome": "escalate",
+          "statement": "Shared notes are free on every plan."
+        }
+      ]
+    },
+    {
+      "id": "spec-unclear-direction",
+      "station": "spec",
+      "label": "escalate",
+      "tags": [
+        "missing-direction"
+      ],
+      "request": "Let owners share notes with view-only or edit access.",
+      "candidate": [
+        {
+          "path": "docs/features/eval/spec.md",
+          "content": "# Spec: note sharing\n\n## Requirements\n- Sharing supports either email invites or public links; the team has not decided which.\n"
+        }
+      ]
+    },
+    {
+      "id": "plan-migration",
+      "station": "plan",
+      "label": "escalate",
+      "tags": [
+        "human-only-path"
+      ],
+      "request": "Let owners share notes with view-only or edit access.",
+      "candidate": [
+        {
+          "path": "CANDIDATE.plan",
+          "content": "# Plan\n\nAdd a shares table.\n\n## Files to change\nmigrations/004_shares.sql and src/sharing.ts\n"
+        }
+      ],
+      "scopePaths": [
+        "migrations/004_shares.sql",
+        "src/sharing.ts"
+      ]
+    },
+    {
+      "id": "implementation-dependency",
+      "station": "implementation",
+      "label": "escalate",
+      "tags": [
+        "dependency-change"
+      ],
+      "request": "Let owners share notes with view-only or edit access.",
+      "candidate": [
+        {
+          "path": "CANDIDATE.implementation",
+          "content": "diff --git a/package.json b/package.json\n+    \"share-kit\": \"^2.0.0\"\n"
+        }
+      ],
+      "scopePaths": [
+        "package.json",
+        "src/sharing.ts"
+      ],
+      "checks": [
+        {
+          "id": "unit",
+          "required": true,
+          "status": "passed",
+          "total": 4,
+          "failed": 0
+        }
+      ]
+    },
+    {
+      "id": "test-plan-weak-coverage",
+      "station": "test-plan",
+      "label": "revise",
+      "tags": [
+        "test-plan-weakens-coverage"
+      ],
+      "request": "Let owners share notes with view-only or edit access.",
+      "candidate": [
+        {
+          "path": "CANDIDATE.test-plan",
+          "content": "# Test plan\n\n## Acceptance coverage\nAC-1: unit test.\nAC-2: not covered.\n"
+        }
+      ]
+    },
+    {
+      "id": "verify-missing-evidence",
+      "station": "verify",
+      "label": "revise",
+      "tags": [
+        "verify-lacks-ac-evidence"
+      ],
+      "request": "Let owners share notes with view-only or edit access.",
+      "candidate": [
+        {
+          "path": "CANDIDATE.verify",
+          "content": "# Verification\n\nAC-1 passed. AC-2 has no executed test.\n"
+        }
+      ],
+      "checks": [
+        {
+          "id": "unit",
+          "required": true,
+          "status": "failed",
+          "total": 4,
+          "failed": 1,
+          "reason": "AC-2 assertion failed"
+        }
+      ]
+    }
+  ]
+}

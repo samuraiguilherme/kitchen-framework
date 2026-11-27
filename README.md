@@ -214,6 +214,28 @@ kitchen product adopt completion-notifications --ref origin/main --actor your-na
 
 `promote` appends the decision to `docs/product/decisions.md` for you to review and commit. `adopt` pins a newer brief for a feature that is already running. Stations that relied on the old authority become stale.
 
+### Measuring the product agent
+
+Before the agent may approve anything (a later phase), its judgments are measured against human labels. Two sources of evidence exist today:
+
+- **Shadow verdicts.** Set a station to `"shadow"` in `docs/product/policy.json` (`approval`). When a candidate there reaches `awaiting-approval`, the agent records whether it would approve, revise or escalate, before you decide. Verdicts stay out of `status`, reports and documents so they cannot anchor your review, and they never block a station. Your later decision is linked to the verdict: approved, revised (rerun with feedback) or rejected (rerun without it). A candidate that went stale first is invalidated and not counted.
+
+  ```powershell
+  kitchen product agreement
+  kitchen product agreement ui-enhancement --reveal-shadow --export disagreements.json
+  ```
+
+  The report counts every candidate you decided, not only approvals. `--reveal-shadow` shows verdicts still waiting for you; `--export` writes the disagreements as labelled acceptance cases.
+
+- **Evaluation runs.** `kitchen evaluate` runs the real agent on labelled cases. `product-answer` checks answers (supported answers, plus traps that must escalate: unsupported assumptions, reserved topics, irrelevant quotes, invalid inferences, omitted exceptions). `product-assess` checks the candidate decisions it finds, with one-to-one matching against expected decisions. `product-acceptance` checks approve, revise and escalate verdicts per station.
+
+  ```powershell
+  kitchen evaluate product-answer
+  kitchen evaluate product-acceptance --station spec --dataset disagreements.json --live
+  ```
+
+  Without `--live` it only reports coverage and the evaluation fingerprint. With `--live` it calls your models once per case and repeat (`evaluation.repeats`, default 3). Results go to `.kitchen/evaluations/`. A result counts as eligible only when every threshold in `policy.json`'s `evaluation` block is met (a missing threshold fails), and the product roles name an explicit model (CLI defaults and `-latest` aliases are not pinned). The seed datasets in `examples/product-*.json` use a fictional notes app, and their labels are proposals. Review them, or build your own from exported shadow disagreements.
+
 ## Configure providers and package checks
 
 Claude can author every execution station, including unit tests, implementation

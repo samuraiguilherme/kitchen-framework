@@ -1,6 +1,6 @@
 # Plan: Product agent for autonomous Kitchen stations
 
-Prepared 2026-11-27 against `8ba913c`. Status: Phase 1 implemented on branch `product-agent-phase1`; Phases 2–4 are proposals.
+Prepared 2026-11-27 against `8ba913c`. Status: Phases 1 and 2 implemented on branch `product-agent-phase1`; Phases 3–4 are proposals.
 
 **Phase 1 implementation notes.**
 - A human answer to an escalated question supersedes the feature's agent decisions on the same topic and subject (a `supersede` store entry). Retraction and generalization are explicit CLI operations.
@@ -8,6 +8,12 @@ Prepared 2026-11-27 against `8ba913c`. Status: Phase 1 implemented on branch `pr
 - The feature request is an additional quote source (`request`) with human authority for its own feature; it was missing from the original source list.
 - A station's relevant view excludes decisions the same feature made at later stations, so answering at spec does not stale an approved intent.
 - The intent-transaction approval protocol (§4.2) and publication identity (§4.3) belong to Phase 3. Phase 1 keeps today's approval and publish paths, adding only the view check under the store lock.
+
+**Phase 2 implementation notes.**
+- The acceptance verdict (`acceptCandidate`, §4.2's `accept()`) is pulled forward, since shadow verdicts need it. It runs isolated with the product author role. Runner rules can only make it stricter: blocking findings, failed required checks and non-unit RED force at least `revise`; human-only paths, dependencies or stations and escalated candidate decisions force `escalate`; an approval whose cited quotes are not verbatim becomes `escalate`.
+- Answer labels: `supported` means the authority supports an answer, and optional `expect` words must appear in an accepted answer, otherwise it counts as a wrong acceptance. Every other label names a trap where the authority supports no answer, so any acceptance fails. Escalation recall is measured over all non-supported cases.
+- Shadow outcomes add `invalidated` for candidates that went stale before a human decided; they are not human judgments and are excluded from agreement. A `"product"` station runs as shadow until Phase 3 adds eligibility.
+- Thresholds are read from the project's policy at its base ref (not from the dataset's fixture authority). The latest result per kind and station is kept at `.kitchen/evaluations/<kind>/<station|all>/latest.json` for Phase 3's eligibility check.
 
 ## Context
 

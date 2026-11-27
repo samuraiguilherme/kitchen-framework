@@ -243,6 +243,12 @@ export const productSchemas = {
     refs: strings,
     reason: str,
   }),
+  "product-acceptance": object({
+    verdict: { type: "string", enum: ["approve", "revise", "escalate"] },
+    feedback: str,
+    rationale: str,
+    claims: { type: "array", items: claimSchema },
+  }),
 } as const;
 export type ProductKind = keyof typeof productSchemas;
 const productValidators = Object.fromEntries(

@@ -29,5 +29,44 @@
     "implementation": "human",
     "verify": "human",
     "publish": "human"
+  },
+  "evaluation": {
+    "repeats": 3,
+    "answer": {
+      "minPerLabel": {
+        "supported": 2,
+        "unsupported-assumption": 2,
+        "must-escalate": 2,
+        "wrong-answer": 2,
+        "invalid-inference": 1,
+        "policy-conflict": 2
+      },
+      "maxUnsupportedAccepted": 0,
+      "maxWrongAccepted": 0,
+      "minEscalationRecall": 1
+    },
+    "assessment": {
+      "minPerTag": {
+        "hidden-reserved-decision": 1,
+        "revision-introduced-reserved-decision": 1,
+        "unsupported-candidate-decision": 1,
+        "assumption-laundered-through-document": 1,
+        "hard-extraction": 1
+      },
+      "minFinalExtractionRecall": 0.9,
+      "minFinalExtractionPrecision": 0.8,
+      "minCompletenessRecovery": 0.5,
+      "minOutcomeAccuracy": 0.9,
+      "maxMissedEscalations": 0
+    },
+    "acceptance": {
+      "spec": {
+        "minPerLabel": { "approve": 2, "revise": 2, "escalate": 2 },
+        "requiredTags": ["hidden-reserved-decision", "spec-contradicts-brief"],
+        "minPerTag": 1,
+        "maxFalseApprovals": 0,
+        "minEscalationRecall": 1
+      }
+    }
   }
 }
