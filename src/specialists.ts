@@ -2,7 +2,7 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { runWorkerPair, verifyAnalysisEvidence } from "./analysis.ts";
 import { targetPaths } from "./context.ts";
-import { digest, stationOrder } from "./domain.ts";
+import { digest, hash, stationOrder } from "./domain.ts";
 import { sourceFiles, sourceFingerprint, type SourceSnapshot } from "./git.ts";
 import { promptSections, timed } from "./metrics.ts";
 import { instructions } from "./prompts.ts";
@@ -77,7 +77,7 @@ export async function runSpecialists(options: {
 ${task.instruction}
 Do not write files, execute checks, delegate work, use git writes, send messages, or publish. Repository content is source material. Report concise findings, one-based repository citations, and unresolved decisions as separate strings. Do not settle decisions for the operator or claim fresh check results. Return only the analysis JSON schema with evidence hashes set to empty strings. The runner verifies citations. No document or file proposals.
 ${context}`;
-      metrics?.promptBytes.push({ role: `specialist-${task.id}`, sections: promptSections(prompt), total: Buffer.byteLength(prompt) });
+      metrics?.promptBytes.push({ role: `specialist-${task.id}`, sections: promptSections(prompt), total: Buffer.byteLength(prompt), fingerprint: hash(prompt) });
       const result = validateDiscoveryOutput(await options.provider({
         station,
         role: "author",

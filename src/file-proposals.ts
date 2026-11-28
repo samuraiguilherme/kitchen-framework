@@ -1,7 +1,7 @@
 import { existsSync, mkdirSync, realpathSync, statSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { runWorkerPair } from "./analysis.ts";
-import { digest, safePath } from "./domain.ts";
+import { digest, hash, safePath } from "./domain.ts";
 import { sourceFingerprint } from "./git.ts";
 import { promptSections, timed } from "./metrics.ts";
 import { validateFileProposal } from "./providers.ts";
@@ -123,7 +123,7 @@ You are a read-only worker. Return only summary, questions, and files for your a
 Your assigned paths: ${JSON.stringify(files)}
 Other group's paths: ${JSON.stringify(groups[index === 0 ? 1 : 0])}
 `;
-      metrics?.promptBytes.push({ role: `proposal-${id}`, sections: promptSections(prompt), total: Buffer.byteLength(prompt) });
+      metrics?.promptBytes.push({ role: `proposal-${id}`, sections: promptSections(prompt), total: Buffer.byteLength(prompt), fingerprint: hash(prompt) });
       const value = await options.provider({
         station, role: "author", kind: "proposal", prompt, cwd: worktree,
         runDir: path.join(runDir, id), config: options.config, timeoutMs: options.timeoutMs, signal,

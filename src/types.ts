@@ -110,9 +110,12 @@ export interface RunMetrics {
     role: string;
     sections: Record<string, number>;
     total: number;
+    fingerprint?: string;
   }>;
+  promptFingerprint?: string;
   providers: ProviderMetrics[];
   discoveryCache?: { hits: number; misses: number };
+  productAnalysisCache?: { hits: number; misses: number };
   sourceSnapshots?: Array<{
     phase: string;
     fileCount: number;
@@ -173,6 +176,7 @@ export interface RoleConfig {
   model?: string;
   executable?: string;
   windowsSandbox?: "elevated" | "unelevated";
+  compactContext?: boolean;
   dsh?: DeepSeekOptions;
   sessionReuse?: "never" | "after-input";
 }

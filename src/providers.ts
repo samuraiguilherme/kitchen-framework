@@ -198,6 +198,17 @@ const claimSchema = object({
   reasoning: nullable("string"),
   reversible: nullable("boolean"),
 });
+const compactAssessmentClaimSchema = object({
+  id: str,
+  kind: { type: "string", enum: ["intent", "current-behavior"] },
+  text: { type: "string", minLength: 1 },
+  derivation: { type: "string", enum: ["direct", "inferred", "assumption"] },
+  quoteRefs: strings,
+  premises: strings,
+  reasoning: nullable("string"),
+  reversible: nullable("boolean"),
+});
+const assessmentEvidenceSchema = object({ id: str, quote: quoteSchema });
 const locationSchema = object({ path: str, startLine: { type: "integer", minimum: 1 }, endLine: { type: "integer", minimum: 1 }, text: str });
 const extractedSchema = object({ ref: str, topic: str, subject: str, statement: str, location: locationSchema });
 export const productSchemas = {
@@ -222,26 +233,39 @@ export const productSchemas = {
     omitted: { type: "array", items: extractedSchema },
   }),
   "product-assess": object({
+    evidence: { type: "array", items: assessmentEvidenceSchema },
     assessments: {
       type: "array",
       items: object({
         ref: str, topic: str, subject: str, appliesTo: appliesToSchema,
-        claims: { type: "array", items: claimSchema }, conflicts: strings,
+        claims: { type: "array", items: compactAssessmentClaimSchema }, conflicts: strings,
       }),
     },
   }),
   "product-support": object({
-    claims: {
+    cases: {
       type: "array",
-      items: object({ id: str, verdict: { type: "string", enum: ["entailed", "partial", "not-entailed"] }, reason: str }),
+      items: object({
+        caseId: str,
+        claims: {
+          type: ["array", "null"],
+          items: object({ id: nullable("string"), verdict: nullable("string"), reason: nullable("string") }),
+        },
+        coverage: nullable("string"),
+        reason: nullable("string"),
+      }),
     },
-    coverage: { type: "string", enum: ["complete", "incomplete"] },
-    reason: str,
   }),
   "product-compliance": object({
-    verdict: { type: "string", enum: ["compliant", "violation", "uncertain"] },
-    refs: strings,
-    reason: str,
+    cases: {
+      type: "array",
+      items: object({
+        caseId: str,
+        verdict: nullable("string"),
+        refs: { type: ["array", "null"], items: str },
+        reason: nullable("string"),
+      }),
+    },
   }),
   "product-acceptance": object({
     verdict: { type: "string", enum: ["approve", "revise", "escalate"] },

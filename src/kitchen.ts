@@ -1,6 +1,7 @@
 import {
   existsSync,
   mkdirSync,
+  readdirSync,
   readFileSync,
   unlinkSync,
   writeFileSync,
@@ -66,9 +67,9 @@ import { buildContext, targetPaths } from "./context.ts";
 import { discoveryPolicy, preparePlanContext } from "./discovery.ts";
 import { runSpecialists, specialistPolicyVersion } from "./specialists.ts";
 import { runFileProposals } from "./file-proposals.ts";
-import { promptSections, runMetrics, timed, persistMetrics } from "./metrics.ts";
+import { promptSections, promptSetFingerprint, runMetrics, timed, persistMetrics, summarizeProviderUsage } from "./metrics.ts";
 import { contextPolicyVersion } from "./evidence-bundle.ts";
-import { compactDeepSeek } from "./token-budget.ts";
+import { compactContext } from "./token-budget.ts";
 import { executeSetup } from "./setup-runner.ts";
 import { Storage } from "./storage.ts";
 import { normalizeTestPlan } from "./test-plan.ts";
@@ -89,6 +90,7 @@ import type {
   GitHubGateway,
   ManualObservation,
   Provider,
+  ProviderMetrics,
   Station,
   StationRecord,
   RunMetrics,
@@ -450,7 +452,7 @@ export class Kitchen {
     const contextWork = () => timed(
       options.metrics,
       "station context",
-      () => buildContext(state, station, this.root, compactDeepSeek(roleConfig), {
+      () => buildContext(state, station, this.root, compactContext(roleConfig), {
         codeFingerprint: before.codeFingerprint, persist: true,
       }),
       options.onProgress,
@@ -534,7 +536,7 @@ export class Kitchen {
       context + (productPrompt?.context ?? ""),
       options.feedback,
       config.stations[station]?.reviewEnabled,
-      compactDeepSeek(roleConfig),
+      compactContext(roleConfig),
       options.feedbackSource,
     );
     const record = state.stations[station]!;
@@ -600,6 +602,7 @@ export class Kitchen {
       role: role + suffix,
       sections: promptSections(prompt),
       total: Buffer.byteLength(prompt),
+      fingerprint: hash(prompt),
     });
     if (options.signal?.aborted) throw new Error("Station cancelled.");
     const output = await timed(
@@ -751,6 +754,20 @@ export class Kitchen {
           "Revising accepted tests requires a human explanation referencing the affected AC-n requirement.",
         );
       const pending = state.stations[station];
+      if (pending?.status === "awaiting-approval") {
+        const previousMetrics = pending.metrics;
+        const promptBytes = previousMetrics?.promptBytes.reduce((sum, prompt) => sum + prompt.total, 0);
+        const usage = summarizeProviderUsage(previousMetrics?.providers ?? []);
+        const previousUsage = usage.callsWithUsage
+          ? `${usage.inputTokens.toLocaleString()} input + ${usage.outputTokens.toLocaleString()} output tokens${usage.complete ? "" : " (partial usage)"}`
+          : "token usage unavailable";
+        const previousCost = usage.callsWithCost
+          ? `, $${usage.reportedCostUsd.toFixed(2)} reported provider cost`
+          : "";
+        options.onProgress?.(
+          `A ${station} candidate is already awaiting approval. Rerunning replaces that candidate and repeats model work. Previous run: ${usage.calls} provider calls, ${promptBytes?.toLocaleString() ?? "unknown"} prompt bytes, ${previousUsage}${previousCost}. Approve the existing draft or give specific revision feedback before rerunning.`,
+        );
+      }
       const productActive = this.product.active(state);
       // A new epoch (changed inputs or new feedback) comes first, so a resume
       // never re-asks questions from inputs that no longer apply.
@@ -1043,6 +1060,7 @@ export class Kitchen {
         metrics.error = record.error;
         metrics.completedAt = now();
         metrics.durationMs = performance.now() - started - metrics.humanWaitMs;
+        metrics.promptFingerprint = promptSetFingerprint(metrics);
         saveMetrics();
         this.storage.save(state);
       }
@@ -1944,6 +1962,31 @@ export class Kitchen {
     });
     this.projectApprovals(state);
   }
+  private matchingPromptBaseline(
+    feature: string,
+    station: string,
+    current: RunMetrics | undefined,
+  ): RunMetrics | undefined {
+    if (!current?.runId) return undefined;
+    const fingerprint = current.promptFingerprint ?? promptSetFingerprint(current);
+    const runs = path.join(this.storage.directory(feature), "runs");
+    if (!existsSync(runs)) return undefined;
+    const matches: RunMetrics[] = [];
+    for (const entry of readdirSync(runs, { withFileTypes: true })) {
+      if (!entry.isDirectory() || entry.name === current.runId) continue;
+      try {
+        const metrics = JSON.parse(readFileSync(path.join(runs, entry.name, "metrics.json"), "utf8")) as RunMetrics;
+        if (
+          metrics.station === station &&
+          metrics.promptFingerprint === fingerprint &&
+          metrics.completedAt && metrics.completedAt <= current.startedAt &&
+          metrics.status !== "running"
+        ) matches.push(metrics);
+      } catch { /* Older or incomplete run folders are not comparison baselines. */ }
+    }
+    return matches.sort((a, b) => (b.completedAt ?? "").localeCompare(a.completedAt ?? ""))[0];
+  }
+
   private async renderReport(
     state: FeatureState,
     sourceSnapshot?: string,
@@ -1980,13 +2023,57 @@ export class Kitchen {
     lines.push(
       "## Station timing",
       "",
-      "| Station | Machine seconds | Human wait seconds | Prompt bytes |",
-      "|---|---:|---:|---:|",
+      "| Station | Machine seconds | Human wait seconds | Prompt bytes | Input tokens | Output tokens | Provider cost | Usage | Product cache | Exact-prompt baseline |",
+      "|---|---:|---:|---:|---:|---:|---:|---|---|---|",
     );
-    for (const [station, record] of Object.entries(state.stations))
+    for (const [station, record] of Object.entries(state.stations)) {
+      const metrics = record?.metrics;
+      const usage = summarizeProviderUsage(metrics?.providers ?? []);
+      const baseline = this.matchingPromptBaseline(state.feature, station, metrics);
+      const baselineUsage = summarizeProviderUsage(baseline?.providers ?? []);
+      const tokenStatus = usage.callsWithUsage
+        ? usage.complete ? "complete" : `partial (${usage.callsWithUsage}/${usage.calls} calls)`
+        : "unavailable";
+      const productCache = metrics?.productAnalysisCache
+        ? `${metrics.productAnalysisCache.hits} hits / ${metrics.productAnalysisCache.misses} misses`
+        : "unavailable";
+      const sign = (value: number) => `${value > 0 ? "+" : ""}${value.toLocaleString()}`;
+      const exactPromptDelta = !baseline
+        ? "no exact prompt match"
+        : !usage.complete || !baselineUsage.complete
+          ? `${baseline.runId?.slice(0, 8) ?? "prior"} (partial usage)`
+          : `${baseline.runId?.slice(0, 8) ?? "prior"}: ${sign(usage.inputTokens - baselineUsage.inputTokens)} in / ${sign(usage.outputTokens - baselineUsage.outputTokens)} out${usage.callsWithCost === usage.calls && baselineUsage.callsWithCost === baselineUsage.calls ? ` / ${sign(Number((usage.reportedCostUsd - baselineUsage.reportedCostUsd).toFixed(2)))} USD` : ""}`;
       lines.push(
-        `| ${station} | ${record?.metrics?.durationMs === undefined ? "unavailable" : (record.metrics.durationMs / 1000).toFixed(2)} | ${record?.metrics ? (record.metrics.humanWaitMs / 1000).toFixed(2) : "unavailable"} | ${record?.metrics?.promptBytes.reduce((sum, prompt) => sum + prompt.total, 0) ?? "unavailable"} |`,
+        `| ${station} | ${metrics?.durationMs === undefined ? "unavailable" : (metrics.durationMs / 1000).toFixed(2)} | ${metrics ? (metrics.humanWaitMs / 1000).toFixed(2) : "unavailable"} | ${metrics?.promptBytes.reduce((sum, prompt) => sum + prompt.total, 0) ?? "unavailable"} | ${usage.callsWithUsage ? usage.inputTokens : "unavailable"} | ${usage.callsWithUsage ? usage.outputTokens : "unavailable"} | ${usage.callsWithCost ? `$${usage.reportedCostUsd.toFixed(2)}` : "unavailable"} | ${tokenStatus} | ${productCache} | ${exactPromptDelta} |`,
       );
+    }
+    lines.push("");
+    lines.push(
+      "### Provider usage by call type",
+      "",
+      "| Station | Call type | Calls | Input tokens | Uncached input | Cache creation | Cache read | Cache write | Unclassified input | Output tokens | Provider cost | Usage |",
+      "|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|",
+    );
+    for (const [station, record] of Object.entries(state.stations)) {
+      const groups = new Map<string, ProviderMetrics[]>();
+      for (const provider of record?.metrics?.providers ?? []) {
+        const key = `${provider.role ?? "provider"}/${provider.attempt ?? "call"}`;
+        const calls = groups.get(key) ?? [];
+        calls.push(provider);
+        groups.set(key, calls);
+      }
+      for (const [callType, providers] of groups) {
+        const usage = summarizeProviderUsage(providers);
+        const value = (tokens: number) => usage.callsWithUsage ? tokens.toLocaleString() : "unavailable";
+        const cost = usage.callsWithCost ? `$${usage.reportedCostUsd.toFixed(2)}` : "unavailable";
+        const status = usage.callsWithUsage
+          ? usage.complete ? "complete" : `partial (${usage.callsWithUsage}/${usage.calls} calls)`
+          : "unavailable";
+        lines.push(
+          `| ${station} | ${callType} | ${usage.calls} | ${value(usage.inputTokens)} | ${value(usage.uncachedInputTokens)} | ${value(usage.cacheCreationInputTokens)} | ${value(usage.cacheReadInputTokens)} | ${value(usage.cacheWriteInputTokens)} | ${value(usage.unclassifiedInputTokens)} | ${value(usage.outputTokens)} | ${cost} | ${status} |`,
+        );
+      }
+    }
     lines.push("");
     lines.push("## LLM judgments", "");
     for (const [station, record] of Object.entries(state.stations)) {

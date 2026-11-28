@@ -5,7 +5,7 @@ import { acceptanceIds, hash, lintDocument, safePath, stationOrder } from "./dom
 import { git, sourceFiles, sourceSnapshot } from "./git.ts";
 import { buildContext } from "./context.ts";
 import { stationPrompt } from "./prompts.ts";
-import { compactDeepSeek } from "./token-budget.ts";
+import { compactContext } from "./token-budget.ts";
 import { cliProvider, parseProviderOutput, validateAuthorOutput, validateReviewOutput } from "./providers.ts";
 import { validateCheckPlan } from "./checks.ts";
 import { normalizeTestPlan } from "./test-plan.ts";
@@ -85,8 +85,8 @@ export async function captureReplay(options: { evidence: string; project: string
   const config = loadConfig(root);
   const selected = config.stations[station as Station]?.[role] ?? config.providers[role];
   const before = await sourceSnapshot(worktree, feature);
-  const context = await buildContext(state, station, root, compactDeepSeek(selected), { persist: false });
-  const current = stationPrompt(state, station, role, context, "", config.stations[station as Station]?.reviewEnabled, compactDeepSeek(selected));
+  const context = await buildContext(state, station, root, compactContext(selected), { persist: false });
+  const current = stationPrompt(state, station, role, context, "", config.stations[station as Station]?.reviewEnabled, compactContext(selected));
   mkdirSync(path.join(output, "source"), { recursive: true });
   for (const file of await sourceFiles(worktree, feature)) {
     const from = safePath(worktree, file);

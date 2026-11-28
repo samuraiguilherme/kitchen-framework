@@ -2,9 +2,10 @@ import { describe, expect, it } from "vitest";
 import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { extractDecisions, sourceResolver, type ProductContext } from "../src/product-agent.ts";
+import { acceptCandidate, assessDecisions, extractDecisions, sharedPromptContext, sourceResolver, verifiers, type ProductContext } from "../src/product-agent.ts";
 import { loadConfig } from "../src/config.ts";
-import type { ExtractedDecision } from "../src/product-types.ts";
+import type { DecisionEntry, ExtractedDecision } from "../src/product-types.ts";
+import type { ComplianceInput, SupportInput } from "../src/product-claims.ts";
 import type { FeatureState, ProviderRequest } from "../src/types.ts";
 import { sampleBrief, samplePolicy } from "./helpers/product-fixture.ts";
 
@@ -59,6 +60,144 @@ describe("candidate decision extraction", () => {
     expect(wrong.decisions).toEqual([]);
     expect(wrong).toMatchObject({ escalate: true });
     expect(wrong.reasons[0]).toMatch(/not found verbatim/);
+  });
+});
+
+describe("batched product verifiers", () => {
+  it("keeps support verdicts independent when cases fail, duplicate, or go missing", async () => {
+    const calls: ProviderRequest[] = [];
+    const checks = verifiers(context(async (request) => {
+      calls.push(request);
+      const cases = JSON.parse(request.prompt.split("INDEPENDENT CASES:\n")[1]!.split("\n\nCLAIMS WITH QUOTED SOURCES:")[0]!) as Array<{ caseId: string }>;
+      const claims = JSON.parse(request.prompt.split("CLAIMS WITH QUOTED SOURCES:\n")[1]!) as Array<{ caseId: string; id: string }>;
+      const first = cases[0]!.caseId;
+      const second = cases[1]!.caseId;
+      return { cases: [
+        { caseId: first, claims: claims.filter((claim) => claim.caseId === first).map(({ id }) => ({ id, verdict: "entailed", reason: "supported" })), coverage: "complete", reason: "covered" },
+        { caseId: second, claims: [
+          ...claims.filter((claim) => claim.caseId === second).map(({ id }) => ({ id, verdict: "entailed", reason: "supported" })),
+          ...claims.filter((claim) => claim.caseId === second).map(({ id }) => ({ id, verdict: "entailed", reason: "duplicate" })),
+        ], coverage: "complete", reason: "duplicate claim results" },
+      ] };
+    }), "test");
+    const input = (id: string): SupportInput => ({
+      question: `question ${id}`, rendered: `answer ${id}`,
+      claims: [{ id, kind: "intent", text: `answer ${id}`, derivation: "direct", quotes: [], premises: [], resolvedQuotes: [] }],
+    });
+    const [first, second, third] = await Promise.all(["one", "two", "three"].map((id) => checks.verifySupport(input(id))));
+    expect(calls).toHaveLength(1);
+    expect(first).toMatchObject({ coverage: "complete", claims: [{ id: "one", verdict: "entailed" }] });
+    expect(second).toMatchObject({ coverage: "incomplete", claims: [{ id: "two", verdict: "entailed" }] });
+    expect(third).toMatchObject({ coverage: "incomplete", claims: [], reason: expect.stringContaining("Missing verifier result") });
+  });
+
+  it("keeps compliance results independent and treats malformed cases as uncertain", async () => {
+    const checks = verifiers(context(async (request) => {
+      const cases = JSON.parse(request.prompt.split("INDEPENDENT CASES:\n")[1]!) as Array<{ caseId: string }>;
+      return { cases: [
+        { caseId: cases[0]!.caseId, verdict: "compliant", refs: [], reason: "clear" },
+        { caseId: cases[1]!.caseId, verdict: "violation", refs: ["LD-2"], reason: "conflict" },
+        { caseId: cases[2]!.caseId, verdict: "unknown", refs: [], reason: "bad schema" },
+      ] };
+    }), "test");
+    const input = (id: string): ComplianceInput => ({ question: `question ${id}`, rendered: `answer ${id}`, authorityText: "authority" });
+    const results = await Promise.all(["one", "two", "three"].map((id) => checks.verifyCompliance(input(id))));
+    expect(results.map(({ verdict }) => verdict)).toEqual(["compliant", "violation", "uncertain"]);
+    expect(results[2]!.reason).toContain("Malformed compliance result");
+  });
+});
+
+describe("product prompt compaction", () => {
+  it("omits only turns represented by effective decisions, the request, or accepted human text", () => {
+    const entry = {
+      id: "LD-1", kind: "human", question: "What should the default be?", answer: "Keep the microphone off by default.",
+      topic: "answers", subject: "microphone", appliesTo: { topics: ["answers"], global: false },
+    } as DecisionEntry;
+    const effective = { entry, status: "active", scope: "feature", appliesTo: entry.appliesTo } as const;
+    const provenance = {
+      authorityId: "a", policyFingerprint: "p", exposure: { authorityId: "a", storeSeq: 0, decisions: [], viewHash: "h" },
+      provenance: [],
+    };
+    const approvedStations = {
+      intent: {
+        status: "approved", runId: "r", rubricVersion: "1", profileVersions: {}, findings: [], checks: [],
+        summary: "", artifactFiles: [], approval: { actor: "chef", at: "t", fingerprint: "f", resolutions: {} },
+        productContext: provenance,
+      },
+    } as unknown as FeatureState["stations"];
+    const base = context(async () => ({}), approvedStations);
+    base.state.request = "The UI must show the current action.";
+    base.view = [effective as never];
+    base.conversation = [
+      { role: "model", station: "spec", text: entry.question!, at: "t" },
+      { role: "operator", station: "spec", text: entry.answer, decisionId: entry.id, at: "t" },
+      { role: "operator", station: "intent", text: "The UI must show the current action.", at: "t" },
+      { role: "operator", station: "intent", text: "Customers get 42.", at: "t" },
+      { role: "operator", station: "spec", text: "Retain an unrepresented human constraint.", at: "t" },
+    ];
+    const prompt = sharedPromptContext(base);
+    const conversationHeader = "CONVERSATION (effective view; roles are significant; turns already represented by a decision, the request, or an accepted human document are omitted):\n";
+    const conversation = JSON.parse(prompt.split(conversationHeader)[1]!) as Array<{ text: string }>;
+    expect(conversation.map((item) => item.text)).toEqual([
+      entry.question,
+      "Retain an unrepresented human constraint.",
+    ]);
+    expect(prompt).toContain(entry.answer);
+  });
+
+  it("expands shared quote IDs exactly and escalates duplicate or missing references", async () => {
+    const quote = { source: "brief", path: "docs/product/vision.md", startLine: 3, endLine: 3, text: "The answer service always returns 42." };
+    const source = decision("d1", 1, "The answer service returns 42.");
+    const run = async (assessment: unknown) => {
+      const result = await assessDecisions(context(async (request) => {
+        if (request.kind === "product-assess") return assessment;
+        if (request.kind === "product-support") return { cases: [{
+          caseId: "case-1", claims: [{ id: "case-1::c1", verdict: "entailed", reason: "supported" }], coverage: "complete", reason: "covered",
+        }] };
+        if (request.kind === "product-compliance") return { cases: [{ caseId: "case-1", verdict: "compliant", refs: [], reason: "clear" }] };
+        throw new Error(`unexpected ${request.kind}`);
+      }), [source]);
+      return result[0]!;
+    };
+    const complete = await run({
+      evidence: [{ id: "e1", quote }],
+      assessments: [{ ref: "d1", topic: "answers", subject: "value", appliesTo: { topics: ["answers"], global: false }, conflicts: [],
+        claims: [{ id: "c1", kind: "intent", text: "The answer service returns 42.", derivation: "direct", premises: [], quoteRefs: ["e1"] }] }],
+    });
+    expect(complete.outcome).toBe("pass");
+    expect(complete.assessment?.claims[0]?.quotes).toEqual([quote]);
+    const duplicateReference = await run({
+      evidence: [{ id: "e1", quote }],
+      assessments: [{ ref: "d1", topic: "answers", subject: "value", appliesTo: { topics: ["answers"], global: false }, conflicts: [],
+        claims: [{ id: "c1", kind: "intent", text: "The answer service returns 42.", derivation: "direct", premises: [], quoteRefs: ["e1", "e1"] }] }],
+    });
+    expect(duplicateReference.outcome).toBe("escalate");
+    expect(duplicateReference.result.reasons[0]).toContain("repeated an evidence reference");
+    const duplicateQuote = await run({
+      evidence: [{ id: "e1", quote }, { id: "e2", quote }],
+      assessments: [{ ref: "d1", topic: "answers", subject: "value", appliesTo: { topics: ["answers"], global: false }, conflicts: [],
+        claims: [{ id: "c1", kind: "intent", text: "The answer service returns 42.", derivation: "direct", premises: [], quoteRefs: ["e1"] }] }],
+    });
+    expect(duplicateQuote.outcome).toBe("escalate");
+    expect(duplicateQuote.result.reasons[0]).toContain("ambiguous evidence");
+  });
+
+  it("sends acceptance only the pass count plus every non-passing assessment", async () => {
+    let prompt = "";
+    await acceptCandidate(context(async (request) => {
+      prompt = request.prompt;
+      return { verdict: "approve", feedback: "", rationale: "ok", claims: [] };
+    }), {
+      candidate: [], findings: [], checks: [], scopePaths: [], assessment: [
+        { ref: "pass-1", outcome: "pass", statement: "passing details should be omitted" },
+        { ref: "revise-1", outcome: "revise", statement: "Keep the missing detail.", reasons: ["unsupported"] },
+        { ref: "escalate-1", outcome: "escalate", statement: "Preserve human decision.", reasons: ["reserved"] },
+      ],
+    });
+    expect(prompt).toContain('"passingDecisionCount":1');
+    expect(prompt).toContain("Keep the missing detail.");
+    expect(prompt).toContain("Preserve human decision.");
+    expect(prompt).not.toContain("passing details should be omitted");
   });
 });
 

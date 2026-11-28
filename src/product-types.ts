@@ -108,10 +108,27 @@ export interface DecisionAssessment {
   claims: Claim[];
   conflicts: string[];
 }
+export interface AssessmentEvidence {
+  id: string;
+  quote: Quote;
+}
+export interface CompactDecisionAssessment extends Omit<DecisionAssessment, "claims"> {
+  claims: Array<Omit<Claim, "quotes"> & { quoteRefs: string[] }>;
+}
+export interface CompactAssessmentOutput {
+  evidence: AssessmentEvidence[];
+  assessments: CompactDecisionAssessment[];
+}
 export interface SupportVerdict {
   claims: Array<{ id: string; verdict: "entailed" | "partial" | "not-entailed"; reason: string }>;
   coverage: "complete" | "incomplete";
   reason: string;
+}
+export interface SupportBatchCase extends SupportVerdict {
+  caseId: string;
+}
+export interface SupportBatchVerdict {
+  cases: SupportBatchCase[];
 }
 export type AcceptanceVerdictValue = "approve" | "revise" | "escalate";
 export interface AcceptanceVerdict {
@@ -127,6 +144,12 @@ export interface ComplianceVerdict {
   verdict: "compliant" | "violation" | "uncertain";
   refs: string[];
   reason: string;
+}
+export interface ComplianceBatchCase extends ComplianceVerdict {
+  caseId: string;
+}
+export interface ComplianceBatchVerdict {
+  cases: ComplianceBatchCase[];
 }
 
 // ---------------------------------------------------------------------------

@@ -7,11 +7,17 @@ import type {
   TokenStep,
 } from "./types.ts";
 
-export const tokenPromptVersion = 2;
-export const compactDeepSeek = (role: RoleConfig): boolean =>
-  role.provider === "deepseek" &&
-  !!role.dsh?.tokenPolicy &&
-  role.dsh.tokenPolicy.compactContext !== false;
+export const tokenPromptVersion = 3;
+export const compactContext = (role: RoleConfig): boolean => {
+  if (role.compactContext !== undefined) return role.compactContext;
+  if (role.provider === "claude") return true;
+  return role.provider === "deepseek" &&
+    !!role.dsh?.tokenPolicy &&
+    role.dsh.tokenPolicy.compactContext !== false;
+};
+
+// Kept as an alias for callers that used the earlier DeepSeek-only name.
+export const compactDeepSeek = compactContext;
 
 export function tokenBudget(
   options: Pick<DeepSeekOptions, "contextWindow" | "maxTokens" | "tokenPolicy">,

@@ -2,7 +2,7 @@ import { hash, stationOrder } from "./domain.ts";
 import { loadConfig, productEnabled } from "./config.ts";
 import { fault } from "./faults.ts";
 import { FeatureEvents } from "./feature-events.ts";
-import { sourceFiles } from "./git.ts";
+import { sourceFiles, sourceFingerprint } from "./git.ts";
 import {
   assertAuthorityUntouched,
   loadAuthority,
@@ -10,7 +10,7 @@ import {
   snapshotAuthority,
   type LoadedAuthority,
 } from "./product-authority.ts";
-import { acceptCandidate, answerQuestions, assessDecisions, extractDecisions, isDocumentStation, provenanceFrom, type CandidateFile, type ProductContext } from "./product-agent.ts";
+import { acceptCandidate, answerQuestions, assessDecisions, extractDecisions, isDocumentStation, productAnalysisFingerprint, provenanceFrom, type AssessmentOutcome, type CandidateFile, type ExtractionResult, type ProductContext } from "./product-agent.ts";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { stationEligibility } from "./product-eligibility.ts";
 import path from "node:path";
@@ -500,8 +500,37 @@ export class ProductRuntime {
       conversation: this.conversationFor(state, visible), signal: options.signal, metrics: options.metrics, onProgress: options.onProgress,
     };
     options.onProgress?.(`Product agent checking candidate decisions at ${station}.`);
-    const extraction = await extractDecisions(context, candidate);
-    const outcomes = await assessDecisions(context, extraction.decisions);
+    const events = this.events(state);
+    const analysisHash = productAnalysisFingerprint(
+      context,
+      candidate,
+      await sourceFingerprint(state.worktree, state.feature),
+    );
+    const cached = events.all().find((event) =>
+      event.type === "analysis-cache" && event.station === station && event.analysisHash === analysisHash,
+    );
+    let extraction: ExtractionResult;
+    let outcomes: AssessmentOutcome[];
+    options.metrics && (options.metrics.productAnalysisCache ??= { hits: 0, misses: 0 });
+    if (cached && cached.extraction && Array.isArray(cached.outcomes)) {
+      extraction = cached.extraction as ExtractionResult;
+      outcomes = cached.outcomes as AssessmentOutcome[];
+      if (options.metrics) options.metrics.productAnalysisCache!.hits++;
+      options.onProgress?.(`Reusing product decision checks for unchanged candidate at ${station}.`);
+    } else {
+      if (options.metrics) options.metrics.productAnalysisCache!.misses++;
+      extraction = await extractDecisions(context, candidate);
+      outcomes = await assessDecisions(context, extraction.decisions);
+      events.append({
+        type: "analysis-cache",
+        key: `analysis-cache:${station}:${analysisHash}`,
+        station,
+        runId: record.runId,
+        analysisHash,
+        extraction,
+        outcomes,
+      });
+    }
     const product = this.stationState(state, station);
     for (const decision of extraction.decisions)
       if (decision.topic && !product.topics.includes(decision.topic)) product.topics.push(decision.topic);
@@ -509,7 +538,6 @@ export class ProductRuntime {
       ref: decision.ref, topic: decision.topic, subject: decision.subject, statement: decision.statement,
       location: decision.location, outcome, level: result.level, reasons: result.reasons,
     }));
-    const events = this.events(state);
     events.append({ type: "extraction", key: `extraction:${station}:${record.runId}`, station, runId: record.runId, decisions: extraction.decisions, reasons: extraction.reasons, completenessAdded: extraction.completenessAdded });
     events.append({ type: "assessment", key: `assessment:${station}:${record.runId}`, station, runId: record.runId, outcomes: summary });
     record.productContext = {

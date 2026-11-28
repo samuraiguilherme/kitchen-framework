@@ -13,6 +13,16 @@ import { samplePolicy, writeBrief } from "./product-fixture.ts";
 type Request = ProviderRequest & { [key: string]: unknown };
 export type Mode = "human" | "shadow" | "product";
 
+function supportBatchResult(prompt: string) {
+  const cases = JSON.parse(prompt.split("INDEPENDENT CASES:\n")[1]!.split("\n\nCLAIMS WITH QUOTED SOURCES:")[0]!) as Array<{ caseId: string }>;
+  const claims = JSON.parse(prompt.split("CLAIMS WITH QUOTED SOURCES:\n")[1]!) as Array<{ id: string; caseId: string }>;
+  return { cases: cases.map(({ caseId }) => ({
+    caseId,
+    claims: claims.filter((claim) => claim.caseId === caseId).map(({ id }) => ({ id, verdict: "entailed", reason: "" })),
+    coverage: "complete", reason: "",
+  })) };
+}
+
 export interface AutonomyOptions {
   approval?: Partial<Record<Station, Mode>>;
   acceptance?: (request: Request) => unknown;
@@ -58,12 +68,14 @@ export function autonomyFixture(options: AutonomyOptions = {}) {
       };
     }
     if (request.kind === "product-support") {
-      const claims = JSON.parse(request.prompt.split("CLAIMS WITH QUOTED SOURCES:\n")[1]!) as Array<{ id: string }>;
-      return { claims: claims.map(({ id }) => ({ id, verdict: "entailed", reason: "" })), coverage: "complete", reason: "" };
+      return supportBatchResult(request.prompt);
     }
-    if (request.kind === "product-compliance") return { verdict: "compliant", refs: [], reason: "" };
+    if (request.kind === "product-compliance") {
+      const cases = JSON.parse(request.prompt.split("INDEPENDENT CASES:\n")[1]!) as Array<{ caseId: string }>;
+      return { cases: cases.map(({ caseId }) => ({ caseId, verdict: "compliant", refs: [], reason: "" })) };
+    }
     if (request.kind === "product-extract") return { decisions: [], omitted: [] };
-    if (request.kind === "product-assess") return { assessments: [] };
+    if (request.kind === "product-assess") return { evidence: [], assessments: [] };
     if (request.kind === "product-acceptance") {
       expect(request).toMatchObject({ isolated: true, noTools: true });
       expect(readdirSync(request.cwd)).toEqual([]);

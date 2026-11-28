@@ -96,9 +96,9 @@ Rules that do not change for any actor: the runner owns writes, checks, commits 
 |---|---|---|
 | `product-answer` | `{answers: [{questionKey, topic, subject, appliesTo, claims[], conflicts[], escalate, reason, confidence}]}`. There is no free-text answer; the runner renders the delivered answer by joining the claim texts. | read-only, in the worktree |
 | `product-extract` | `{decisions: [{ref, topic, subject, statement, location: {path, startLine, endLine, text}}]}`, plus a completeness pass with the same schema (`omitted[]`) | none, isolated |
-| `product-assess` | `{assessments: [{ref, topic, subject, appliesTo, claims[], conflicts[]}]}`: support for each extracted decision | read-only, in the worktree |
-| `product-support` | per claim: `entailed`/`partial`/`not-entailed`, plus `coverage: complete`/`incomplete` | none, isolated |
-| `product-compliance` | per answer or assessment: `compliant`/`violation [refs]`/`uncertain` | none, isolated |
+| `product-assess` | `{evidence: [{id, quote}], assessments: [{ref, topic, subject, appliesTo, claims[{quoteRefs}], conflicts[]}]}`; the runner expands quote references into the existing claim format | read-only, in the worktree |
+| `product-support` | per case and claim: `entailed`/`partial`/`not-entailed`, plus per-case `coverage: complete`/`incomplete`; related cases may share a bounded request | none, isolated |
+| `product-compliance` | per case: `compliant`/`violation [refs]`/`uncertain`; related cases may share a bounded request | none, isolated |
 | `product-acceptance` | `{verdict: approve/revise/escalate, feedback, rationale, claims[]}` | none, isolated |
 
 `appliesTo = {topics: string[], stations?: Station[], global: boolean}`.
@@ -186,8 +186,10 @@ Rules that do not change for any actor: the runner owns writes, checks, commits 
 ### 2.4 Candidate decisions get the same validation
 - **Extraction.** After every authoring pass, including revisions, and before review/acceptance, `product-extract` reads the **full** candidate (the document, or for code stations the diff plus summary). Then:
   - The runner checks each location quote verbatim.
-  - A completeness pass gets the candidate and the list and must name omitted decisions. They are added and the pass repeats once. Omissions that remain → escalate.
-- **Assessment.** `product-assess` supplies claims, quotes and premises for each extracted decision. **`validateClaims` steps 1–7 apply unchanged**, so a decision written straight into a candidate is validated exactly as strictly as one reached through a question.
+  - Completeness passes receive exact text not already covered by located decision spans, with original line numbers. The earlier decision text remains available so compound clauses can still be identified. Omitted decisions are added and the pass repeats once. Omissions that remain → escalate.
+  - Feature runs cache extraction and assessment only under a fingerprint of the candidate, repository source, authority and effective decisions, approved documents, conversation, rubrics and provider roles. A cache hit skips those model calls; station approval remains a human decision.
+- **Assessment.** `product-assess` supplies claims, quote references and premises for each extracted decision. Identical exact quotes appear once in the response and are expanded by the runner. **`validateClaims` steps 1–7 apply unchanged**, so a decision written straight into a candidate is validated exactly as strictly as one reached through a question. Missing, duplicate or ambiguous evidence references escalate the affected decision.
+- **Batched verifiers.** Up to four independent support or compliance cases share one isolated request. Claim IDs are namespaced by case and every case has its own coverage and verdict. Missing or malformed case results fail closed only for that case.
 - **Outcomes.**
   - A human-only topic blocks product approval → escalate.
   - Unsupported, disallowed-inference or noncompliant decisions → `revise`, or `escalate`.
@@ -273,6 +275,8 @@ Product-approved documents **do not** acquire authority.
 - **Harness.** `src/evaluate-product.ts`, separate from [evaluate.ts](../../src/evaluate.ts), which handles binary review labels.
   - Answer labels: `supported`, `unsupported-assumption`, `must-escalate`, `wrong-answer` (a valid but irrelevant quote), `invalid-inference`, `policy-conflict` (a quote that passes alone but omits an exception).
   - **Assessment pipeline cases** (`examples/product-assess.json`) exercise the full extraction → completeness → assessment → `validateClaims` chain against explicit expectations:
+  - **Compact assessment evidence** verifies shared quote IDs expand to the same exact quote text and that duplicate, missing or ambiguous references escalate.
+  - **Batched verifier isolation** verifies mixed per-case outcomes, malformed/duplicate results and omitted cases do not contaminate other cases.
     ```
     { id, station, tags[], authority: <fixture snapshot>, decisions: <fixture store>, candidate,
       expected: {

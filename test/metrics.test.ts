@@ -2,7 +2,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { promptSections, runMetrics, timed } from "../src/metrics.ts";
+import { promptSections, runMetrics, summarizeProviderUsage, timed } from "../src/metrics.ts";
 import { providerProgress } from "../src/provider-progress.ts";
 
 const roots: string[] = [];
@@ -19,6 +19,26 @@ afterEach(() => {
 });
 
 describe("runner timing evidence", () => {
+it("reports Claude cache classes separately without double-counting total input", () => {
+    const usage = summarizeProviderUsage([
+      { durationMs: 1, toolCount: 0, reportedCostUsd: 0.5, usage: {
+        input_tokens: 100, cache_creation_input_tokens: 200, cache_read_input_tokens: 300,
+        cache_write_input_tokens: 25, output_tokens: 80,
+      } },
+      { durationMs: 1, toolCount: 0, usage: { prompt_tokens: 50, completion_tokens: 20 } },
+      { durationMs: 1, toolCount: 0, tokens: {
+        source: "dsh-llm-stream", counting: "utf8-bytes-div-3-estimate", modelSteps: 1, steps: [],
+        usageComplete: true, knownInputTokens: 90, knownOutputTokens: 10, knownTotalTokens: 100,
+        toolResultBytes: 0, warnings: [],
+      } },
+    ]);
+    expect(usage).toMatchObject({
+      calls: 3, callsWithUsage: 3, callsWithCost: 1, complete: true,
+      inputTokens: 765, uncachedInputTokens: 100, cacheCreationInputTokens: 200,
+      cacheReadInputTokens: 300, cacheWriteInputTokens: 25, unclassifiedInputTokens: 140,
+      outputTokens: 110, reportedCostUsd: 0.5,
+    });
+  });
 it("starts independent runs with a wall-clock timestamp and no inferred provider or human time", () => {
     const first = runMetrics();
     const second = runMetrics();

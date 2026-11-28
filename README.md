@@ -199,6 +199,7 @@ How it works:
 - When an author asks questions, the agent answers each one as claims with verbatim quotes. The runner checks every quote against the cited lines. A tool-free verifier in an empty scratch directory checks that the quotes support the claims. A second verifier reads the whole policy and brief for contradictions or omitted exceptions. Inference and assumptions are allowed only where `policy.json` permits them. Your feature request counts as a human source for that feature, so answers can quote it. Repository code can only support claims about current behavior. Accepted answers are recorded as product turns, and the author runs again.
 - Questions on `humanOnly` topics, unknown topics, conflicting decisions, and anything that fails validation are escalated. An interactive `run` asks you; otherwise the station pauses at `awaiting-input` and lists the escalated questions with the reason. Your answers are recorded as feature-scoped human decisions.
 - After each authoring pass the agent lists the product decisions the candidate itself makes and checks them the same way. Problems appear as advisory findings for the human approver.
+- Completeness checks inspect candidate text not already covered by exact decision spans. Unchanged product analysis is reused only when the candidate, source, authority, context, rubrics and provider settings match. Support and compliance checks run in small independent batches with a separate verdict for each case; missing or malformed case results fail closed only for that case.
 - Decisions live in `.kitchen/product/decisions.jsonl`, shared across features. Agent decisions never apply outside their feature. Human decisions apply to their own feature unless you generalize them. Retracting or superseding a decision makes the stations that relied on it stale, and a relevant new decision blocks approval until the station is rerun.
 - Every product step is written to `.kitchen/features/<feature>/events.jsonl` first. An interrupted run resumes without re-asking the author or duplicating decisions.
 
@@ -356,6 +357,8 @@ Set `stations.<station>.reviewEnabled` to `true` to opt that station into indepe
 
 Set `providers.author.model` and `providers.review.model` in root `kitchen.config.json` to select models independently of your global CLI settings, or omit them to inherit CLI defaults. Use a model available to your account, then run `kitchen doctor` to establish access. The doctor and feature stations use the same model settings and request adapter. There is no silent fallback when a selected model is rejected. Doctor requires pnpm only when the project pins it or a configured check/setup/preview uses it; an existing pnpm pin is checked exactly.
 
+Claude roles use compact station context by default. Set `"compactContext": false` on a provider role to retain the full station/check state; set it to `true` to opt Codex into the same compact context. DeepSeek keeps its `dsh.tokenPolicy.compactContext` compatibility setting, and a role-level `compactContext` overrides it.
+
 For machine-specific settings, create root `kitchen.config.local.json` (Git-ignored). It overrides shared settings, merging provider-role fields and station-role fields while preserving other settings. For example, select the Codex app's bundled CLI without putting a personal path in the shared configuration:
 
 ```json
@@ -469,12 +472,19 @@ Label JSON maps IDs such as `spec-acceptable` and `spec-flawed` to `acceptable` 
 Progress starts before approval refresh, source scans and context construction.
 Every station run retains `metrics.json` beside its evidence: monotonic phase
 durations, prompt-section byte counts, source file/byte counts, provider timings,
-tool counts and available usage. Machine duration excludes time spent answering
-interactive questions. `report` includes station timing; old runs show unavailable
+tool counts, input/output tokens split into uncached and cache input classes,
+reported provider cost by call type, and product-analysis cache hits. Token
+totals are marked partial when a provider call has no complete usage record.
+Machine duration excludes time spent answering interactive
+questions. `report` includes station timing; old runs show unavailable
 metrics rather than inferred zeroes. Provider process records include start/end
 timestamps and metrics, with timestamped event metadata in a separate
 `<role>-timing-events.jsonl`; raw event logs remain unchanged. A startup event or
 heartbeat is not an actionable answer.
+
+Starting a station run when its current candidate is already awaiting approval
+prints the previous run's prompt bytes and provider usage before replacing that
+candidate. The message is informational; intentional reruns remain available.
 
 Intent receives focused product context. Later prompts include authoritative
 documents once, compact station/check metadata and source diffs without repeating

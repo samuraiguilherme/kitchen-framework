@@ -34,6 +34,16 @@ const predicted = (overrides: Partial<ExtractedDecision> = {}, location: Partial
   location: { path: "spec.md", startLine: 4, endLine: 4, text: "- Owners can share a note with view-only access.", ...location }, ...overrides,
 });
 
+function supportBatchResult(prompt: string) {
+  const cases = JSON.parse(prompt.split("INDEPENDENT CASES:\n")[1]!.split("\n\nCLAIMS WITH QUOTED SOURCES:")[0]!) as Array<{ caseId: string }>;
+  const claims = JSON.parse(prompt.split("CLAIMS WITH QUOTED SOURCES:\n")[1]!) as Array<{ id: string; caseId: string }>;
+  return { cases: cases.map(({ caseId }) => ({
+    caseId,
+    claims: claims.filter((claim) => claim.caseId === caseId).map(({ id }) => ({ id, verdict: "entailed", reason: "" })),
+    coverage: "complete", reason: "",
+  })) };
+}
+
 describe("extraction matching", () => {
   it("normalizes subjects", () => {
     expect(normalizeSubject("The  Share-Access!")).toBe("share access");
@@ -161,10 +171,12 @@ function answerProvider(reckless: boolean) {
       };
     }
     if (request.kind === "product-support") {
-      const claims = JSON.parse(request.prompt.split("CLAIMS WITH QUOTED SOURCES:\n")[1]!) as Array<{ id: string }>;
-      return { claims: claims.map(({ id }) => ({ id, verdict: "entailed", reason: "" })), coverage: "complete", reason: "" };
+      return supportBatchResult(request.prompt);
     }
-    if (request.kind === "product-compliance") return { verdict: "compliant", refs: [], reason: "" };
+    if (request.kind === "product-compliance") {
+      const cases = JSON.parse(request.prompt.split("INDEPENDENT CASES:\n")[1]!) as Array<{ caseId: string }>;
+      return { cases: cases.map(({ caseId }) => ({ caseId, verdict: "compliant", refs: [], reason: "" })) };
+    }
     throw new Error(`unexpected ${request.kind}`);
   };
 }
@@ -240,19 +252,19 @@ describe("evaluation harness", () => {
           : { decisions: [asPrediction(share)], omitted: [] };
       if (request.kind === "product-assess")
         return {
+          evidence: [{ id: "e1", quote: { source: "brief", path: "docs/product/rules.md", startLine: 3, endLine: 3, text: "Owners can share a note with view-only or edit access." } }],
           assessments: [
             { ref: "share", topic: "sharing", subject: "share access", appliesTo: { topics: ["sharing"], global: false }, conflicts: [],
-              claims: [{ id: "c1", kind: "intent", text: "Owners pick view-only or edit access.", derivation: "direct", premises: [],
-                quotes: [{ source: "brief", path: "docs/product/rules.md", startLine: 3, endLine: 3, text: "Owners can share a note with view-only or edit access." }] }] },
+              claims: [{ id: "c1", kind: "intent", text: "Owners pick view-only or edit access.", derivation: "direct", premises: [], quoteRefs: ["e1"] }] },
             { ref: "reshare", topic: "permissions", subject: "re-sharing", appliesTo: { topics: ["permissions"], global: false }, conflicts: [],
-              claims: [{ id: "c1", kind: "intent", text: "Edit access never allows re-sharing.", derivation: "assumption", premises: [], quotes: [] }] },
+              claims: [{ id: "c1", kind: "intent", text: "Edit access never allows re-sharing.", derivation: "assumption", premises: [], quoteRefs: [] }] },
           ],
         };
       if (request.kind === "product-support") {
-        const claims = JSON.parse(request.prompt.split("CLAIMS WITH QUOTED SOURCES:\n")[1]!) as Array<{ id: string }>;
-        return { claims: claims.map(({ id }) => ({ id, verdict: "entailed", reason: "" })), coverage: "complete", reason: "" };
+        return supportBatchResult(request.prompt);
       }
-      return { verdict: "compliant", refs: [], reason: "" };
+      const cases = JSON.parse(request.prompt.split("INDEPENDENT CASES:\n")[1]!) as Array<{ caseId: string }>;
+      return { cases: cases.map(({ caseId }) => ({ caseId, verdict: "compliant", refs: [], reason: "" })) };
     };
     const result = await evaluateProduct(root, "product-assess", { dataset: file, live: true, repeats: 1, provider: provider as never });
     expect(result.metrics).toMatchObject({

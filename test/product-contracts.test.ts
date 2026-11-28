@@ -49,6 +49,28 @@ describe("provider contracts", () => {
     expect(() => validateProductOutput("product-compliance", { verdict: "fine", refs: [], reason: "" })).toThrow();
   });
 
+  it("validates compact assessment evidence and per-case verifier results", () => {
+    const quote = { source: "brief", path: "docs/product/vision.md", decisionId: null, startLine: 3, endLine: 3, text: "always returns 42" };
+    const assessment = validateProductOutput("product-assess", {
+      evidence: [{ id: "e1", quote }],
+      assessments: [{
+        ref: "d1", topic: "answers", subject: "value", appliesTo: { topics: ["answers"], stations: [], global: false },
+        claims: [{ id: "c1", kind: "intent", text: "The answer is 42.", derivation: "direct", quoteRefs: ["e1"], premises: [], reasoning: null, reversible: null }],
+        conflicts: [],
+      }],
+    }) as { evidence: Array<{ quote: Record<string, unknown> }>; assessments: Array<{ claims: Array<Record<string, unknown>> }> };
+    expect(assessment.evidence[0]!.quote.decisionId).toBeUndefined();
+    expect(assessment.assessments[0]!.claims[0]!.quoteRefs).toEqual(["e1"]);
+    expect(validateProductOutput("product-support", { cases: [{
+      caseId: "case-1", claims: [{ id: "case-1::c1", verdict: "entailed", reason: "" }], coverage: "complete", reason: "",
+    }] })).toBeTruthy();
+    expect(validateProductOutput("product-compliance", { cases: [{
+      caseId: "case-1", verdict: "compliant", refs: [], reason: "",
+    }] })).toBeTruthy();
+    expect(() => validateProductOutput("product-support", { claims: [], coverage: "complete", reason: "" })).toThrow();
+    expect(() => validateProductOutput("product-compliance", { verdict: "compliant", refs: [], reason: "" })).toThrow();
+  });
+
   it("validation is idempotent: the provider wrapper re-validates output whose nulls were dropped", () => {
     const hosted = {
       answers: [{

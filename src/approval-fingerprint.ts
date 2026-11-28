@@ -23,7 +23,7 @@ export function approvalFingerprint(inputs: ApprovalInputs, previous?: string): 
   // unknown legacy fingerprint against today's candidate.
   for (const contextPolicyVersion of [undefined, 1, 2, 3, 4])
     for (const sessionPolicyVersion of [undefined, 1])
-      for (const tokenPromptVersion of [undefined, 1, 2]) {
+      for (const tokenPromptVersion of [undefined, 1, 2, 3]) {
         const legacy = { ...stable, policy: {
           contextPolicyVersion, sessionPolicyVersion, tokenPromptVersion, ...policy,
         } };

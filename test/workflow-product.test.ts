@@ -16,6 +16,49 @@ const claim = (text = "The answer is 42 for every caller.") => ({
   premises: [],
 });
 
+function compactAssessment(value: unknown): unknown {
+  if (!value || typeof value !== "object") return value;
+  const record = value as { evidence?: unknown; assessments?: Array<Record<string, unknown>> };
+  if (!Array.isArray(record.assessments)) return value;
+  if (Array.isArray(record.evidence)) return value;
+  const evidence: Array<{ id: string; quote: unknown }> = [];
+  const ids = new Map<string, string>();
+  const assessments = record.assessments.map((assessment) => ({
+    ...assessment,
+    claims: (Array.isArray(assessment.claims) ? assessment.claims : []).map((raw) => {
+      const item = raw as Record<string, unknown>;
+      const quoteRefs = (Array.isArray(item.quotes) ? item.quotes : []).map((quote) => {
+        const key = JSON.stringify(quote);
+        let id = ids.get(key);
+        if (!id) {
+          id = `e${evidence.length + 1}`;
+          ids.set(key, id);
+          evidence.push({ id, quote });
+        }
+        return id;
+      });
+      const { quotes: _quotes, ...claim } = item;
+      return { ...claim, quoteRefs };
+    }),
+  }));
+  return { evidence, assessments };
+}
+
+function supportBatchResult(prompt: string) {
+  const cases = JSON.parse(prompt.split("INDEPENDENT CASES:\n")[1]!.split("\n\nCLAIMS WITH QUOTED SOURCES:")[0]!) as Array<{ caseId: string }>;
+  const claims = JSON.parse(prompt.split("CLAIMS WITH QUOTED SOURCES:\n")[1]!) as Array<{ id: string; caseId: string }>;
+  return { cases: cases.map(({ caseId }) => ({
+    caseId,
+    claims: claims.filter((claim) => claim.caseId === caseId).map(({ id }) => ({ id, verdict: "entailed", reason: "ok" })),
+    coverage: "complete", reason: "ok",
+  })) };
+}
+
+function complianceBatchResult(prompt: string) {
+  const cases = JSON.parse(prompt.split("INDEPENDENT CASES:\n")[1]!) as Array<{ caseId: string }>;
+  return { cases: cases.map(({ caseId }) => ({ caseId, verdict: "compliant", refs: [], reason: "ok" })) };
+}
+
 interface Options {
   enabled?: boolean;
   brief?: boolean;
@@ -57,16 +100,15 @@ function productFixture(options: Options = {}) {
       expect(request.isolated).toBe(true);
       expect(request.noTools).toBe(true);
       expect(readdirSync(request.cwd)).toEqual([]);
-      const claims = JSON.parse(request.prompt.split("CLAIMS WITH QUOTED SOURCES:\n")[1]!) as Array<{ id: string }>;
-      return options.support?.(request) ?? { claims: claims.map((c) => ({ id: c.id, verdict: "entailed", reason: "ok" })), coverage: "complete", reason: "ok" };
+      return options.support?.(request) ?? supportBatchResult(request.prompt);
     }
     if (request.kind === "product-compliance") {
       expect(request.isolated).toBe(true);
-      return { verdict: "compliant", refs: [], reason: "ok" };
+      return complianceBatchResult(request.prompt);
     }
     if (request.kind === "product-extract")
       return options.extract?.(request) ?? { decisions: [], omitted: [] };
-    if (request.kind === "product-assess") return options.assess?.(request) ?? { assessments: [] };
+    if (request.kind === "product-assess") return compactAssessment(options.assess?.(request) ?? { assessments: [] });
     if (request.kind === "product-acceptance") {
       // The acceptance judge is the product agent, isolated and tool-free.
       expect(request).toMatchObject({ isolated: true, noTools: true, role: "review" });

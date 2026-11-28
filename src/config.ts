@@ -143,6 +143,7 @@ export function loadConfig(
         (typeof value.model !== "string" || !value.model.trim())) ||
       (value.executable !== undefined &&
         (typeof value.executable !== "string" || !value.executable.trim())) ||
+      (value.compactContext !== undefined && typeof value.compactContext !== "boolean") ||
       (value.dsh !== undefined && value.provider !== "deepseek") ||
       (value.sessionReuse !== undefined &&
         (!["never", "after-input"].includes(value.sessionReuse) ||

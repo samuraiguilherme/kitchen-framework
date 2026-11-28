@@ -107,6 +107,10 @@ ${revision}
         selected.push(
           "- intent: Capture product intent only. Use the supplied request, answers, template and context. Do not explore implementation or plan tests. Ask material product questions together; human answers already recorded are authoritative. Return either questions with document=null, or a nonempty intent document with questions=[]. Always return files, allowedPaths, unitTestFiles, scaffoldFiles and checks as [].",
         );
+      if (station === "spec")
+        selected.push(
+          "- spec: Surface all foreseeable material product and behavior decisions in one focused question batch. Scan the full candidate and accepted intent for dependencies; when one decision depends on another, include conditional options in the same batch. Do not defer a foreseeable question to a follow-up author pass, invent a default, or re-ask decisions already recorded in the conversation. Human answers already recorded are authoritative.",
+        );
       return `Station boundaries:\n${selected.join("\n")}\n`;
     },
   );
