@@ -475,12 +475,26 @@ durations, prompt-section byte counts, source file/byte counts, provider timings
 tool counts, input/output tokens split into uncached and cache input classes,
 reported provider cost by call type, and product-analysis cache hits. Token
 totals are marked partial when a provider call has no complete usage record.
+Provider cache reads and writes have a separate completeness status; cached input
+remains part of total input-token usage. Cache hits can lower input cost or
+latency without lowering the reported token count.
 Machine duration excludes time spent answering interactive
 questions. `report` includes station timing; old runs show unavailable
 metrics rather than inferred zeroes. Provider process records include start/end
 timestamps and metrics, with timestamped event metadata in a separate
 `<role>-timing-events.jsonl`; raw event logs remain unchanged. A startup event or
 heartbeat is not an actionable answer.
+
+Use `pnpm benchmark:qualify --token-efficiency` to select paired compact-context
+cases for all eight stations. `--offline` checks the fixture and workflow gates;
+`--live --config <pinned-role.json>` compares measured token use. A full
+`kitchen.config.json` is also accepted and preserves station author assignments,
+enabled reviewers, plan discovery, and specialists. Live token qualification
+defaults to ten pairs per station and requires explicit provider/model pins for
+every measured role. Add `--review-config <pinned-review-role.json>` to enable
+that reviewer across stations as a shorter alternative to a full config. Use the
+printed planned call count as `--max-calls`. The report keeps cache-read/write
+telemetry separate from the 30% total-token reduction gate.
 
 Starting a station run when its current candidate is already awaiting approval
 prints the previous run's prompt bytes and provider usage before replacing that

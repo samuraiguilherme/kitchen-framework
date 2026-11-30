@@ -6,15 +6,47 @@ uses fixed artifacts and approvals to reach the measured station, and stops the
 measured station at its real approval gate. It alternates arm order by case and
 iteration. The runner applies fixture candidates and runs configured checks in
 those worktrees. The harness only sends the synthetic fixture to the provider.
-The benchmark has no publication step.
+Token-efficiency cases also include the publish preview, which remains local and
+does not push or create a pull request.
 
 ```powershell
 pnpm benchmark:qualify
 pnpm benchmark:qualify --offline
 pnpm benchmark:qualify --live --config C:/work/pinned-role.json --iterations 1 --max-calls 28
 pnpm benchmark:qualify --live --config C:/work/pinned-role.json --iterations 10 --max-calls 280 --reasoning-effort low --unit-runtime-ready --codex-quota
+pnpm benchmark:qualify --token-efficiency --offline
+pnpm benchmark:qualify --token-efficiency --live --config C:/work/pinned-role.json --iterations 10 --max-calls 140
+pnpm benchmark:qualify --token-efficiency --live --config C:/work/pinned-author.json --review-config C:/work/pinned-review.json --iterations 10 --max-calls 300
+pnpm benchmark:qualify --token-efficiency --live --config C:/work/kitchen.config.json --iterations 10 --max-calls <printed-planned-calls>
 pnpm benchmark:review C:/work/run/report.json --config C:/work/pinned-review-role.json
 ```
+
+`--config` accepts either one pinned role using the regular author configuration
+shape, or a full `kitchen.config.json`. A full config preserves each station's
+author override, enabled review, configured plan discovery, and enabled
+specialists. Every role used by the selected cases must pin its provider and
+model. Token-efficiency cases select intent, spec, plan, test-plan, unit-tests,
+implementation, verify and publish. The publish case is a local preview. A
+`--review-config` override enables that reviewer at each station, including the
+publish preview. The printed planned call count includes all selected roles and
+ancillary calls. If publish review is disabled, the report marks publish as
+`no-model-calls`; there is no prompt to optimize for that station in the current
+configuration.
+Live token runs default to ten matched pairs per station and hold only when each
+station has complete usage, passing fixture gates, and at least 30% lower median
+total input-plus-output tokens. Cache reads and writes are reported separately;
+they do not count toward this reduction because cache hits do not reduce input
+tokens. Use the printed planned call count as the `--max-calls` value. The simple
+one-author-role matrix uses 140 calls for ten pairs; adding one reviewer to all
+eight stations uses 300. Discovery and specialist calls increase the count when
+enabled in a full Kitchen config.
+
+Cache opportunities rank highest in plan/test-plan and the three execution or
+verification stations because their contexts are large and reused during tool
+steps or reruns. Intent and publish usually have fewer repeated requests, so
+their provider-cache benefit is expected to be smaller. The harness records
+cache usage per call when the provider CLI reports it. It does not change cache
+controls through a separate API adapter.
 
 The role file uses the regular author configuration shape, with an explicit
 provider and model. For example, a signed-in Windows Codex CLI can use

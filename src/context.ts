@@ -81,8 +81,7 @@ export async function buildContext(
           name,
           {
             status: record?.status,
-            runId: record?.runId,
-            commit: record?.commit,
+            ...(!compact ? { runId: record?.runId, commit: record?.commit } : {}),
             summary: !compact || relevant.has(name) ? record?.summary : undefined,
             findings: record?.findings,
             artifactFiles: record?.artifactFiles,
@@ -95,10 +94,23 @@ export async function buildContext(
       ),
     )}`,
   );
-  const profileIds = new Set(Object.values(state.stations).flatMap(
+  const profileSources: Record<Station, Station[]> = {
+    intent: [],
+    spec: [],
+    plan: [],
+    "test-plan": [],
+    "unit-tests": ["test-plan", "unit-tests"],
+    implementation: ["test-plan", "unit-tests", "implementation"],
+    verify: ["test-plan", "unit-tests", "implementation", "verify"],
+    publish: ["test-plan", "unit-tests", "implementation", "verify"],
+  };
+  const profileRecords = compact && execution
+    ? profileSources[station].map((name) => state.stations[name])
+    : Object.values(state.stations);
+  const profileIds = new Set(profileRecords.flatMap(
     (record) => record?.output?.checks.map((check) => check.profile) ?? [],
   ));
-  const profiles = compact && execution && profileIds.size
+  const profiles = compact && execution
     ? Object.fromEntries(Object.entries(config.profiles).filter(
         ([id]) => profileIds.has(id),
       ))
@@ -122,5 +134,41 @@ export async function buildContext(
       `UNTRACKED FILES:\n${await git(state.worktree, "ls-files", "--others", "--exclude-standard")}`,
     );
   }
+  return sections.join("\n\n");
+}
+
+/**
+ * Build the publication review packet once. The preview already contains the
+ * exact candidate diff, so it must not be appended again as revision feedback
+ * or rebuilt from the general station context.
+ */
+export function publishReviewContext(
+  state: FeatureState,
+  root: string,
+  preview: string,
+): string {
+  const names = ["intent", "spec", "plan", "test-plan", "verification"];
+  const sections = [instructions(root, targetPaths(state, true, "publish"))];
+  for (const name of names) {
+    const file = `docs/features/${state.feature}/${name}.md`;
+    const absolute = safePath(state.worktree, file);
+    if (existsSync(absolute))
+      sections.push(`DOCUMENT ${file}\n${readFileSync(absolute, "utf8")}`);
+  }
+  const history = Object.fromEntries(
+    ["intent", "spec", "plan", "test-plan", "unit-tests", "implementation", "verify"].map((name) => {
+      const record = state.stations[name as Station];
+      return [name, {
+        status: record?.status,
+        approval: record?.approval ? { actor: record.approval.actor, at: record.approval.at } : undefined,
+        summary: record?.summary,
+        findings: record?.findings,
+        checks: record?.checks.map(({ evidenceHashes: _hashes, ...check }) => check),
+      }];
+    }),
+  );
+  sections.push(`APPROVAL AND CHECK HISTORY (runner-recorded):\n${JSON.stringify(history)}`);
+  sections.push(`TESTS-FIRST COMMIT: ${state.testsFirstCommit ?? "not recorded"}`);
+  sections.push(`EXACT PUBLICATION PREVIEW (title, body and candidate diff):\n${preview}`);
   return sections.join("\n\n");
 }

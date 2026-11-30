@@ -21,9 +21,9 @@ export function approvalFingerprint(inputs: ApprovalInputs, previous?: string): 
   // only these historical execution-version fields differ. Every material
   // input still has to reproduce the exact saved hash. Do not rebaseline an
   // unknown legacy fingerprint against today's candidate.
-  for (const contextPolicyVersion of [undefined, 1, 2, 3, 4])
+  for (const contextPolicyVersion of [undefined, 1, 2, 3, 4, 5])
     for (const sessionPolicyVersion of [undefined, 1])
-      for (const tokenPromptVersion of [undefined, 1, 2, 3]) {
+      for (const tokenPromptVersion of [undefined, 1, 2, 3, 4]) {
         const legacy = { ...stable, policy: {
           contextPolicyVersion, sessionPolicyVersion, tokenPromptVersion, ...policy,
         } };

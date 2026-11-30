@@ -7,7 +7,7 @@ import type {
   TokenStep,
 } from "./types.ts";
 
-export const tokenPromptVersion = 3;
+export const tokenPromptVersion = 4;
 export const compactContext = (role: RoleConfig): boolean => {
   if (role.compactContext !== undefined) return role.compactContext;
   if (role.provider === "claude") return true;
@@ -93,7 +93,8 @@ export function summarizeTokenEvents(
   const result: TokenMetrics = {
     source: "dsh-llm-stream", counting: "utf8-bytes-div-3-estimate", modelSteps: 0,
     steps: [], usageComplete: false, knownInputTokens: 0, knownOutputTokens: 0,
-    knownTotalTokens: 0, toolResultBytes: 0, warnings: [],
+    knownTotalTokens: 0, cacheUsageComplete: false, cacheReadInputTokens: 0,
+    cacheWriteInputTokens: 0, toolResultBytes: 0, warnings: [],
   };
   for (const event of events) {
     if (event.type === "failure") {
@@ -122,6 +123,7 @@ export function summarizeTokenEvents(
   result.steps = [...steps.values()];
   result.modelSteps = steps.size;
   result.usageComplete = steps.size > 0 && !events.some((event) => event.incompleteUsage);
+  result.cacheUsageComplete = steps.size > 0 && !events.some((event) => event.incompleteUsage);
   for (const step of result.steps) {
     const usage = step.usage;
     const valid = (key: string) =>
@@ -133,6 +135,10 @@ export function summarizeTokenEvents(
     }
     if (valid("outputTokens")) result.knownOutputTokens += usage!.outputTokens!;
     else result.usageComplete = false;
+    if (valid("cacheReadTokens")) result.cacheReadInputTokens! += usage!.cacheReadTokens!;
+    else result.cacheUsageComplete = false;
+    if (valid("cacheWriteTokens")) result.cacheWriteInputTokens! += usage!.cacheWriteTokens!;
+    else result.cacheUsageComplete = false;
     // pi-ai can materialize all-zero counters when the wire response omitted
     // usage. Nonempty inference cannot qualify savings from those defaults.
     const input = (usage?.inputTokens ?? 0) + (usage?.cacheReadTokens ?? 0) +

@@ -88,6 +88,9 @@ export interface TokenMetrics {
   knownInputTokens: number;
   knownOutputTokens: number;
   knownTotalTokens: number;
+  cacheUsageComplete?: boolean;
+  cacheReadInputTokens?: number;
+  cacheWriteInputTokens?: number;
   totalTokens?: number;
   toolResultBytes: number;
   terminationReason?: string;

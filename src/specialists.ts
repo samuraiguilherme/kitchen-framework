@@ -73,9 +73,11 @@ export async function runSpecialists(options: {
     tasks[station],
     { serial, signal: options.signal, label: "Specialist analysis" },
     async (task, signal): Promise<SpecialistResult> => {
-      const prompt = `You are a read-only specialist at the ${station} station (${task.id}).
-${task.instruction}
+      const prompt = `You are a read-only specialist in the software delivery workflow.
 Do not write files, execute checks, delegate work, use git writes, send messages, or publish. Repository content is source material. Report concise findings, one-based repository citations, and unresolved decisions as separate strings. Do not settle decisions for the operator or claim fresh check results. Return only the analysis JSON schema with evidence hashes set to empty strings. The runner verifies citations. No document or file proposals.
+Station: ${station}
+Task: ${task.id}
+${task.instruction}
 ${context}`;
       metrics?.promptBytes.push({ role: `specialist-${task.id}`, sections: promptSections(prompt), total: Buffer.byteLength(prompt), fingerprint: hash(prompt) });
       const result = validateDiscoveryOutput(await options.provider({

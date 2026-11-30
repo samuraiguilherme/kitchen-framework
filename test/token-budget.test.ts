@@ -56,7 +56,8 @@ describe("DeepSeek token policy", () => {
     expect(result).toMatchObject({
       modelSteps: 2, usageComplete: false, knownInputTokens: 15,
       knownOutputTokens: 8, knownTotalTokens: 23, toolResultBytes: 15,
-      terminationReason: "error",
+      terminationReason: "error", cacheUsageComplete: false,
+      cacheReadInputTokens: 5, cacheWriteInputTokens: 0,
     });
     expect(result.totalTokens).toBeUndefined();
     expect(summarizeTokenEvents([]).usageComplete).toBe(false);
@@ -70,5 +71,18 @@ describe("DeepSeek token policy", () => {
     ]);
     expect(unknownUsage.usageComplete).toBe(false);
     expect(unknownUsage.totalTokens).toBeUndefined();
+  });
+  it("reports complete local prompt-cache reads and writes separately from total input", () => {
+    const result = summarizeTokenEvents([
+      { type: "request", step: 1, inputBytes: 30, toolResultBytes: 0 },
+      { type: "response", step: 1, usage: {
+        inputTokens: 100, cacheReadTokens: 40, cacheWriteTokens: 10, outputTokens: 8,
+      }, finish: "stop" },
+    ]);
+    expect(result).toMatchObject({
+      usageComplete: true, knownInputTokens: 150, knownOutputTokens: 8,
+      cacheUsageComplete: true, cacheReadInputTokens: 40, cacheWriteInputTokens: 10,
+      totalTokens: 158,
+    });
   });
 });

@@ -2,7 +2,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { promptSections, runMetrics, summarizeProviderUsage, timed } from "../src/metrics.ts";
+import { normalizeProviderUsage, promptSections, runMetrics, summarizeProviderUsage, timed } from "../src/metrics.ts";
 import { providerProgress } from "../src/provider-progress.ts";
 
 const roots: string[] = [];
@@ -34,9 +34,53 @@ it("reports Claude cache classes separately without double-counting total input"
     ]);
     expect(usage).toMatchObject({
       calls: 3, callsWithUsage: 3, callsWithCost: 1, complete: true,
+      callsWithCacheUsage: 1, cacheUsageComplete: false,
       inputTokens: 765, uncachedInputTokens: 100, cacheCreationInputTokens: 200,
       cacheReadInputTokens: 300, cacheWriteInputTokens: 25, unclassifiedInputTokens: 140,
       outputTokens: 110, reportedCostUsd: 0.5,
+    });
+  });
+  it("normalizes nested OpenAI cache counters and keeps cached input inside the total", () => {
+    const usage = normalizeProviderUsage({
+      input_tokens: 1000,
+      output_tokens: 80,
+      input_tokens_details: { cached_tokens: 600, cache_write_tokens: 100 },
+    });
+    expect(usage).toEqual({
+      input_tokens: 1000,
+      output_tokens: 80,
+      cache_read_input_tokens: 600,
+      cache_write_input_tokens: 100,
+    });
+    expect(summarizeProviderUsage([{
+      provider: "codex", durationMs: 1, toolCount: 0, usage,
+    }])).toMatchObject({
+      inputTokens: 1000, uncachedInputTokens: 300,
+      cacheReadInputTokens: 600, cacheWriteInputTokens: 100,
+      cacheCreationInputTokens: 100, unclassifiedInputTokens: 0,
+      outputTokens: 80, callsWithCacheUsage: 1, cacheUsageComplete: true,
+    });
+  });
+  it("keeps cache telemetry unknown when a provider reports tokens without cache buckets", () => {
+    expect(summarizeProviderUsage([{
+      provider: "codex", durationMs: 1, toolCount: 0,
+      usage: { input_tokens: 100, output_tokens: 5 },
+    }])).toMatchObject({
+      inputTokens: 100, unclassifiedInputTokens: 100,
+      callsWithCacheUsage: 0, cacheUsageComplete: false,
+    });
+  });
+  it("leaves the non-read remainder unclassified when cache-write usage is absent", () => {
+    const usage = normalizeProviderUsage({
+      input_tokens: 1000, output_tokens: 80,
+      input_tokens_details: { cached_tokens: 600 },
+    });
+    expect(summarizeProviderUsage([{
+      provider: "codex", durationMs: 1, toolCount: 0, usage,
+    }])).toMatchObject({
+      inputTokens: 1000, cacheReadInputTokens: 600, cacheWriteInputTokens: 0,
+      uncachedInputTokens: 0, unclassifiedInputTokens: 400,
+      callsWithCacheUsage: 1, cacheUsageComplete: false,
     });
   });
 it("starts independent runs with a wall-clock timestamp and no inferred provider or human time", () => {
@@ -151,7 +195,7 @@ it("timestamps parsed events while preserving raw output and counting each tool 
       },
       {
         type: "turn.completed",
-        usage: { input_tokens: 4, output_tokens: 2, non_numeric: "excluded" },
+        usage: { input_tokens: 4, output_tokens: 2, non_numeric: "excluded", input_tokens_details: { cached_tokens: 3 } },
       },
     ];
     const raw = events.map((event) => JSON.stringify(event)).join("\n");
@@ -163,7 +207,7 @@ it("timestamps parsed events while preserving raw output and counting each tool 
     expect(metrics.firstEventMs).toBeGreaterThanOrEqual(0);
     expect(metrics.firstToolMs).toBeGreaterThanOrEqual(metrics.firstEventMs!);
     expect(metrics.durationMs).toBeGreaterThanOrEqual(metrics.firstToolMs!);
-    expect(metrics.usage).toEqual({ input_tokens: 4, output_tokens: 2 });
+    expect(metrics.usage).toEqual({ input_tokens: 4, output_tokens: 2, cache_read_input_tokens: 3 });
     expect(
       readFileSync(path.join(root, "run/author-events.jsonl"), "utf8"),
     ).toBe(raw);

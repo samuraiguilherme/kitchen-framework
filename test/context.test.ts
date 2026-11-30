@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { buildContext, targetPaths } from "../src/context.ts";
+import { buildContext, publishReviewContext, targetPaths } from "../src/context.ts";
 import { stationPrompt } from "../src/prompts.ts";
 import type {
   AuthorOutput,
@@ -125,24 +125,40 @@ describe("station-specific context", () => {
     state.conversation.push({ role: "operator", station: "plan", text: "Actually revise AC-1.", at: "later" });
     expect(stationPrompt(state, "plan", "author", "", "Keep AC-1 and AC-2.", false, true).match(/Keep AC-1 and AC-2\./g)).toHaveLength(2);
   });
+  it("keeps a stable prompt prefix and sends the original request only once in compact mode", () => {
+    const { state } = fixture();
+    state.conversation.push({ role: "operator", station: "intent", text: state.request, at: "now" });
+    const prompt = stationPrompt(state, "plan", "author", "context", "", false, true);
+    expect(prompt.indexOf("Rubric:")).toBeLessThan(prompt.indexOf("Feature:"));
+    expect(prompt.indexOf("Existing template")).toBeLessThan(prompt.indexOf("Original request:"));
+    expect(prompt.match(/Add a column sort button in demo-web\./g)).toHaveLength(1);
+    expect(prompt).toContain('"Sort only the selected column; keep other columns unchanged."');
+  });
 
   it("keeps cross-station blockers and required documents while pruning unrelated state and profiles", async () => {
     const { root, state, write } = fixture();
     state.stations.publish = record("unrelated");
     state.stations.publish.summary = "UNRELATED_PUBLISH_SUMMARY";
     state.stations.publish.findings = [{ id: "block", rule: "AC-1", blocking: true, evidence: "REQUIRED_BLOCKER", consequence: "wrong", resolution: "fix" }];
+    state.stations.verify = record("irrelevant verify");
+    state.stations.verify.output!.checks = [{ id: "ignored", profile: "unused", files: [], acIds: [], required: false, expectation: "green" }];
+    state.stations["test-plan"] = record("STALE_TEST_PLAN_OUTPUT");
     write("kitchen.config.json", JSON.stringify({ profiles: {
       used: { kind: "manual" }, unused: { kind: "manual", env: { LARGE: "UNRELATED_PROFILE" } },
     } }));
-    state.stations.plan!.output!.checks = [{ id: "unit", profile: "used", files: [], acIds: ["AC-1"], required: true, expectation: "red" }];
+    state.stations["test-plan"]!.output!.checks = [{ id: "unit", profile: "used", files: [], acIds: ["AC-1"], required: true, expectation: "red" }];
     const context = await buildContext(state, "implementation", root, true);
     expect(context).toContain("REQUIRED_BLOCKER");
     expect(context).not.toContain("UNRELATED_PUBLISH_SUMMARY");
-    expect(context.split("CHECK PROFILES")[1]!.split("RUNNER PREPARATION")[0]).not.toContain("UNRELATED_PROFILE");
-    expect(context).toContain('"used"');
+    const profiles = context.split("CHECK PROFILES")[1]!.split("RUNNER PREPARATION")[0]!;
+    expect(profiles).not.toContain("UNRELATED_PROFILE");
+    expect(profiles).toContain('"used"');
+    expect(profiles).not.toContain('"unused"');
+    expect(context).not.toContain('"runId":"accepted-run"');
     expect(context).toContain("DOCUMENT_BODY_spec");
     expect(context).toContain("DOCUMENT_BODY_test-plan");
     expect(await buildContext(state, "test-plan", root, true)).toContain("UNRELATED_PROFILE");
+    expect(await buildContext(state, "implementation", root, false)).toContain('"runId":"accepted-run"');
   });
   it("gives intent target instructions and an edited candidate without implementation context", async () => {
     const { root, state } = fixture();
@@ -240,5 +256,17 @@ describe("station-specific context", () => {
     expect(prompt).toContain("Preserve AC-1.");
     expect(prompt).not.toContain("- test-plan:");
     expect(prompt).not.toContain("- publish:");
+  });
+  it("builds the publication review context with the exact preview only once", () => {
+    const { root, state } = fixture();
+    write(root, `docs/features/${state.feature}/verification.md`, "DOCUMENT_BODY_verification\n");
+    const preview = "# Exact preview\n\n## Exact candidate changes\n\nNEW FILE src/result.ts\nexport const result = 42;";
+    const context = publishReviewContext(state, root, preview);
+    expect(context).toContain("DOCUMENT_BODY_verification");
+    expect(context).toContain("DOCUMENT_BODY_test-plan");
+    expect(context).toContain("TESTS-FIRST COMMIT:");
+    expect(context.match(/NEW FILE src\/result\.ts/g)).toHaveLength(1);
+    expect(context).not.toContain("DIFF (source only; documents appear above)");
+    expect(context.match(/EXACT PUBLICATION PREVIEW/g)).toHaveLength(1);
   });
 });

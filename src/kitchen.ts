@@ -63,7 +63,7 @@ import {
   authorSchemaForStation,
 } from "./providers.ts";
 import { instructions, rubric, stationPrompt } from "./prompts.ts";
-import { buildContext, targetPaths } from "./context.ts";
+import { buildContext, publishReviewContext, targetPaths } from "./context.ts";
 import { discoveryPolicy, preparePlanContext } from "./discovery.ts";
 import { runSpecialists, specialistPolicyVersion } from "./specialists.ts";
 import { runFileProposals } from "./file-proposals.ts";
@@ -123,6 +123,9 @@ interface RunOptions {
   observations?: ManualObservation[];
   onProgress?: (message: string) => void;
   metrics?: RunMetrics;
+  // One-off runner-built context for packets that already include their exact
+  // candidate evidence (currently the publication preview reviewer).
+  contextOverride?: string;
 }
 interface ApproveOptions {
   actor: string;
@@ -452,9 +455,11 @@ export class Kitchen {
     const contextWork = () => timed(
       options.metrics,
       "station context",
-      () => buildContext(state, station, this.root, compactContext(roleConfig), {
-        codeFingerprint: before.codeFingerprint, persist: true,
-      }),
+      () => options.contextOverride === undefined
+        ? buildContext(state, station, this.root, compactContext(roleConfig), {
+            codeFingerprint: before.codeFingerprint, persist: true,
+          })
+        : Promise.resolve(options.contextOverride),
       options.onProgress,
     );
     let context: string;
@@ -2023,8 +2028,8 @@ export class Kitchen {
     lines.push(
       "## Station timing",
       "",
-      "| Station | Machine seconds | Human wait seconds | Prompt bytes | Input tokens | Output tokens | Provider cost | Usage | Product cache | Exact-prompt baseline |",
-      "|---|---:|---:|---:|---:|---:|---:|---|---|---|",
+      "| Station | Machine seconds | Human wait seconds | Prompt bytes | Input tokens | Output tokens | Provider cost | Usage | Cache usage | Product cache | Exact-prompt baseline |",
+      "|---|---:|---:|---:|---:|---:|---:|---|---|---|---|",
     );
     for (const [station, record] of Object.entries(state.stations)) {
       const metrics = record?.metrics;
@@ -2033,6 +2038,9 @@ export class Kitchen {
       const baselineUsage = summarizeProviderUsage(baseline?.providers ?? []);
       const tokenStatus = usage.callsWithUsage
         ? usage.complete ? "complete" : `partial (${usage.callsWithUsage}/${usage.calls} calls)`
+        : "unavailable";
+      const cacheStatus = usage.callsWithCacheUsage
+        ? usage.cacheUsageComplete ? "complete" : `partial (${usage.callsWithCacheUsage}/${usage.calls} calls)`
         : "unavailable";
       const productCache = metrics?.productAnalysisCache
         ? `${metrics.productAnalysisCache.hits} hits / ${metrics.productAnalysisCache.misses} misses`
@@ -2044,15 +2052,15 @@ export class Kitchen {
           ? `${baseline.runId?.slice(0, 8) ?? "prior"} (partial usage)`
           : `${baseline.runId?.slice(0, 8) ?? "prior"}: ${sign(usage.inputTokens - baselineUsage.inputTokens)} in / ${sign(usage.outputTokens - baselineUsage.outputTokens)} out${usage.callsWithCost === usage.calls && baselineUsage.callsWithCost === baselineUsage.calls ? ` / ${sign(Number((usage.reportedCostUsd - baselineUsage.reportedCostUsd).toFixed(2)))} USD` : ""}`;
       lines.push(
-        `| ${station} | ${metrics?.durationMs === undefined ? "unavailable" : (metrics.durationMs / 1000).toFixed(2)} | ${metrics ? (metrics.humanWaitMs / 1000).toFixed(2) : "unavailable"} | ${metrics?.promptBytes.reduce((sum, prompt) => sum + prompt.total, 0) ?? "unavailable"} | ${usage.callsWithUsage ? usage.inputTokens : "unavailable"} | ${usage.callsWithUsage ? usage.outputTokens : "unavailable"} | ${usage.callsWithCost ? `$${usage.reportedCostUsd.toFixed(2)}` : "unavailable"} | ${tokenStatus} | ${productCache} | ${exactPromptDelta} |`,
+        `| ${station} | ${metrics?.durationMs === undefined ? "unavailable" : (metrics.durationMs / 1000).toFixed(2)} | ${metrics ? (metrics.humanWaitMs / 1000).toFixed(2) : "unavailable"} | ${metrics?.promptBytes.reduce((sum, prompt) => sum + prompt.total, 0) ?? "unavailable"} | ${usage.callsWithUsage ? usage.inputTokens : "unavailable"} | ${usage.callsWithUsage ? usage.outputTokens : "unavailable"} | ${usage.callsWithCost ? `$${usage.reportedCostUsd.toFixed(2)}` : "unavailable"} | ${tokenStatus} | ${cacheStatus} | ${productCache} | ${exactPromptDelta} |`,
       );
     }
     lines.push("");
     lines.push(
       "### Provider usage by call type",
       "",
-      "| Station | Call type | Calls | Input tokens | Uncached input | Cache creation | Cache read | Cache write | Unclassified input | Output tokens | Provider cost | Usage |",
-      "|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|",
+      "| Station | Call type | Calls | Input tokens | Uncached input | Cache creation | Cache read | Cache write | Unclassified input | Output tokens | Provider cost | Usage | Cache usage |",
+      "|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|---|",
     );
     for (const [station, record] of Object.entries(state.stations)) {
       const groups = new Map<string, ProviderMetrics[]>();
@@ -2069,8 +2077,11 @@ export class Kitchen {
         const status = usage.callsWithUsage
           ? usage.complete ? "complete" : `partial (${usage.callsWithUsage}/${usage.calls} calls)`
           : "unavailable";
+        const cacheStatus = usage.callsWithCacheUsage
+          ? usage.cacheUsageComplete ? "complete" : `partial (${usage.callsWithCacheUsage}/${usage.calls} calls)`
+          : "unavailable";
         lines.push(
-          `| ${station} | ${callType} | ${usage.calls} | ${value(usage.inputTokens)} | ${value(usage.uncachedInputTokens)} | ${value(usage.cacheCreationInputTokens)} | ${value(usage.cacheReadInputTokens)} | ${value(usage.cacheWriteInputTokens)} | ${value(usage.unclassifiedInputTokens)} | ${value(usage.outputTokens)} | ${cost} | ${status} |`,
+          `| ${station} | ${callType} | ${usage.calls} | ${value(usage.inputTokens)} | ${value(usage.uncachedInputTokens)} | ${value(usage.cacheCreationInputTokens)} | ${value(usage.cacheReadInputTokens)} | ${value(usage.cacheWriteInputTokens)} | ${value(usage.unclassifiedInputTokens)} | ${value(usage.outputTokens)} | ${cost} | ${status} | ${cacheStatus} |`,
         );
       }
     }
@@ -2436,6 +2447,15 @@ export class Kitchen {
         if (previous && this.product.active(state))
           this.product.recordOutcome(state, "publish", previous, previous.status === "stale" ? "invalidated" : "rejected");
         const record = this.record();
+        const metrics = runMetrics();
+        const started = performance.now();
+        const runDir = path.join(dir, "runs", record.runId);
+        mkdirSync(runDir, { recursive: true });
+        metrics.station = "publish";
+        metrics.runId = record.runId;
+        metrics.status = "running";
+        record.metrics = metrics;
+        const saveMetrics = persistMetrics(metrics, runDir);
         if (this.product.active(state)) {
           Object.assign(preview, this.freezePreview(state, record));
           writeFileSync(bodyFile, preview.body);
@@ -2472,15 +2492,17 @@ export class Kitchen {
         try {
           const config = loadConfig(this.root);
           if (config.stations.publish?.reviewEnabled) {
+            const exactPreview = readFileSync(previewFile, "utf8");
             const review = validateReviewOutput(
               await this.callProvider(
                 state,
                 "publish",
                 "review",
-                path.join(dir, "runs", record.runId),
+                runDir,
                 {
                   ...options,
-                  feedback: `Exact publication preview:\n${readFileSync(previewFile, "utf8")}`,
+                  metrics,
+                  contextOverride: publishReviewContext(state, this.root, exactPreview),
                 },
               ),
             );
@@ -2488,6 +2510,10 @@ export class Kitchen {
             record.findings.push(...review.findings);
           }
           record.status = "awaiting-approval";
+          metrics.durationMs = performance.now() - started;
+          metrics.completedAt = now();
+          metrics.status = record.status;
+          saveMetrics();
           record.reviewFingerprint = await this.fingerprint(state, "publish");
           this.storage.save(state);
           if (this.product.active(state))
@@ -2499,6 +2525,11 @@ export class Kitchen {
         } catch (error) {
           record.status = "failed";
           record.error = error instanceof Error ? error.message : String(error);
+          metrics.durationMs = performance.now() - started;
+          metrics.completedAt = now();
+          metrics.status = record.status;
+          metrics.error = record.error;
+          saveMetrics();
           this.storage.save(state);
           throw error;
         }

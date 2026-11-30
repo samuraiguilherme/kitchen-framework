@@ -66,8 +66,18 @@ it.each([[undefined, "develop", "codex"], [false, "main", "claude"], [true, "rel
       }
       if (reviewEnabled)
         expect(setup.calls.at(-1)?.prompt).toContain(
-          "Exact publication preview:",
+          "EXACT PUBLICATION PREVIEW (title, body and candidate diff):",
         );
+      const publishRecord = (await setup.kitchen.status("answer")).stations.publish!;
+      expect(publishRecord.metrics).toMatchObject({
+        station: "publish", runId: publishRecord.runId, status: "awaiting-approval",
+      });
+      expect(publishRecord.metrics?.promptBytes).toHaveLength(reviewEnabled ? 1 : 0);
+      if (reviewEnabled) {
+        const publishPrompt = setup.calls.at(-1)!.prompt;
+        expect(publishPrompt).not.toContain("DIFF (source only; documents appear above)");
+        expect(publishPrompt.match(/EXACT PUBLICATION PREVIEW/g)).toHaveLength(1);
+      }
       await expect(setup.kitchen.publish("answer")).rejects.toThrow(
         /approve publish/,
       );

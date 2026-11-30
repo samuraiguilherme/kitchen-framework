@@ -10,14 +10,15 @@ import { Kitchen } from "../src/kitchen.ts";
 import { cliProvider } from "../src/providers.ts";
 import { Storage } from "../src/storage.ts";
 import { intervalUnion } from "../src/timings.ts";
-import type { ProviderMetrics, ProviderRequest, RoleConfig, RunMetrics, StationRecord } from "../src/types.ts";
+import { summarizeProviderUsage } from "../src/metrics.ts";
+import type { Config, ProviderMetrics, ProviderRequest, RoleConfig, RunMetrics, Station, StationRecord } from "../src/types.ts";
 import { cases, createQualificationFixture, feature, fixtureConfig, fixtureProvider, request, scoreFixture, type CaseId } from "./lib/station-qualification-fixture.ts";
 import { codexQuota } from "./lib/codex-quota.ts";
 
 type Arm = "baseline" | "opt-in";
 interface Call {
   role: ProviderRequest["role"];
-  kind: ProviderRequest["kind"] | "author";
+  kind: ProviderRequest["kind"] | ProviderRequest["role"];
   evidence: string;
   status: "running" | "completed" | "failed";
   error?: string;
@@ -48,6 +49,37 @@ function number(value: string, name: string, min: number, max: number) {
   if (!Number.isSafeInteger(parsed) || parsed < min || parsed > max)
     throw new Error(`${name} must be an integer from ${min} to ${max}.`);
   return parsed;
+}
+
+function record(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+function validRole(value: unknown): value is RoleConfig {
+  return record(value) && ["codex", "claude", "deepseek"].includes(String(value.provider)) &&
+    typeof value.model === "string" && value.model.trim().length > 0;
+}
+
+function providerConfig(value: unknown): value is RoleConfig {
+  return record(value) && ["codex", "claude", "deepseek"].includes(String(value.provider)) &&
+    (value.model === undefined || (typeof value.model === "string" && value.model.trim().length > 0));
+}
+
+function mergeRole(base: RoleConfig, override?: RoleConfig): RoleConfig {
+  if (!override) return base;
+  return override.provider !== base.provider ? override : { ...base, ...override };
+}
+
+function roleFor(config: Config | undefined, station: Station, role: "author" | "review") {
+  const fallback = role === "author" ? config?.providers.author : config?.providers.review;
+  if (!fallback) return undefined;
+  return mergeRole(fallback, config?.stations[station]?.[role]);
+}
+
+function kitchenConfig(value: unknown): value is Config {
+  return record(value) && record(value.providers) && providerConfig(value.providers.author) &&
+    (value.providers.review === undefined || providerConfig(value.providers.review)) &&
+    record(value.stations) && record(value.profiles);
 }
 
 function total(values: Array<number | undefined>): number | null {
@@ -88,6 +120,12 @@ function summarizeArm(samples: Sample[]) {
     failedCalls: calls.filter(call => call.status === "failed").length,
     retries: calls.reduce((count, call) => count + Math.max(0, call.attempts.length - 1), 0),
     totalTokens: complete ? total(attempts.map(tokens)) : null,
+    tokensPerSuccessfulSample: stats(samples.flatMap(sample => {
+      const sampleAttempts = sample.calls.flatMap(call => call.attempts);
+      if (!sampleAttempts.length || sample.calls.some(call => call.status !== "completed" || !call.attempts.length)) return [];
+      const value = total(sampleAttempts.map(tokens));
+      return value === null ? [] : [value];
+    })),
     knownTokens: attempts.reduce((sum, attempt) => sum + (tokens(attempt) ?? attempt.tokens?.knownTotalTokens ?? 0), 0),
     reportedCostUsd: complete ? total(attempts.map(attempt => attempt.reportedCostUsd)) : null,
     providerWorkMs: attempts.reduce((sum, attempt) => sum + attempt.durationMs, 0),
@@ -95,6 +133,7 @@ function summarizeArm(samples: Sample[]) {
       const start = Date.parse(attempt.startedAt ?? "");
       return Number.isFinite(start) ? [[start, start + attempt.durationMs] as [number, number]] : [];
     })),
+    cacheUsage: summarizeProviderUsage(attempts),
   };
 }
 
@@ -118,9 +157,22 @@ function compare(samples: Sample[], ids: CaseId[], iterations: number, live: boo
     const baseline = summarizeArm(baselineSamples);
     const optIn = summarizeArm(optInSamples);
     const latencyChange = change(baseTime?.median, optTime?.median);
-    const tokenChange = change(baseline.totalTokens, optIn.totalTokens);
+    const tokenBaseline = cases[id].mode === "token-context" ? baseline.tokensPerSuccessfulSample?.median : baseline.totalTokens;
+    const tokenCandidate = cases[id].mode === "token-context" ? optIn.tokensPerSuccessfulSample?.median : optIn.totalTokens;
+    const tokenChange = change(tokenBaseline, tokenCandidate);
     const costChange = change(baseline.reportedCostUsd, optIn.reportedCostUsd);
-    const gates = {
+    const tokenEfficiency = cases[id].mode === "token-context";
+    const noModelCalls = tokenEfficiency && live && baseline.calls === 0 && optIn.calls === 0;
+    const gates = tokenEfficiency ? {
+      live,
+      toolsEnabled,
+      atLeastTenPairs: usable.length >= 10,
+      everyPlannedPairPassed: usable.length === iterations,
+      completeTokenUsage: noModelCalls || (baseline.tokensPerSuccessfulSample?.count === baseline.samples &&
+        optIn.tokensPerSuccessfulSample?.count === optIn.samples),
+      medianTokensAtLeast30PercentLower: noModelCalls || (tokenChange !== null && tokenChange <= -30),
+      noMoreFailuresOrRetries: optIn.failures <= baseline.failures && optIn.failedCalls <= baseline.failedCalls && optIn.retries <= baseline.retries,
+    } : {
       live,
       toolsEnabled,
       atLeastTenPairs: usable.length >= 10,
@@ -134,39 +186,82 @@ function compare(samples: Sample[], ids: CaseId[], iterations: number, live: boo
       baselineActiveMs: baseTime, optInActiveMs: optTime, activeChangePercent: latencyChange,
       tokenChangePercent: tokenChange, costChangePercent: costChange,
       p95Preliminary: usable.length < 20, gates,
-      recommendation: Object.values(gates).every(Boolean) ? "eligible-for-blind-review" : "hold" }];
+      recommendation: noModelCalls ? "no-model-calls" : Object.values(gates).every(Boolean) ? "eligible-for-blind-review" : "hold" }];
   }));
 }
 
 async function main() {
   const { values } = parseArgs({ options: {
     live: { type: "boolean" }, offline: { type: "boolean" }, config: { type: "string" },
-    cases: { type: "string" }, iterations: { type: "string", default: "1" },
+    "review-config": { type: "string" }, "token-efficiency": { type: "boolean" },
+    cases: { type: "string" }, iterations: { type: "string" },
     "timeout-ms": { type: "string", default: "90000" }, "max-calls": { type: "string" },
     directory: { type: "string" }, "embedded-source": { type: "boolean" }, "reasoning-effort": { type: "string" },
     "unit-runtime-ready": { type: "boolean" },
     "codex-quota": { type: "boolean" },
     "parallel-pairs": { type: "string", default: "1" },
   } });
-  const ids = (values.cases?.split(",") ?? Object.keys(cases)) as CaseId[];
+  const tokenCases = Object.keys(cases).filter(id => cases[id as CaseId].mode === "token-context");
+  const defaultCases = Object.keys(cases).filter(id => cases[id as CaseId].mode !== "token-context");
+  const ids = (values.cases?.split(",") ?? (values["token-efficiency"] ? tokenCases : defaultCases)) as CaseId[];
   if (!ids.length || ids.some(id => !Object.hasOwn(cases, id)) || new Set(ids).size !== ids.length)
     throw new Error(`Select unique case IDs: ${Object.keys(cases).join(", ")}`);
-  const iterations = number(values.iterations!, "--iterations", 1, 20);
+  const iterations = number(values.iterations ?? (values.live && values["token-efficiency"] ? "10" : "1"), "--iterations", 1, 20);
   const parallelPairs = Math.min(ids.length, number(values["parallel-pairs"]!, "--parallel-pairs", 1, Object.keys(cases).length));
   const timeoutMs = number(values["timeout-ms"]!, "--timeout-ms", 100, 600000);
-  const callsPerMatrix = ids.reduce((count, id) => count + (cases[id].mode === "checks" ? 2 : cases[id].mode === "proposals" ? 3 : 4), 0);
+  const parsedConfig: unknown = values.config ? JSON.parse(readFileSync(path.resolve(values.config), "utf8")) : undefined;
+  const configured = kitchenConfig(parsedConfig) ? {
+    ...parsedConfig,
+    providers: { ...parsedConfig.providers, review: parsedConfig.providers.review ?? { provider: "claude" } },
+  } as Config : undefined;
+  if (parsedConfig !== undefined && !configured && !validRole(parsedConfig))
+    throw new Error("--config must contain either a pinned provider role or a full Kitchen config.");
+  const author: RoleConfig = configured?.providers.author ?? (validRole(parsedConfig) ? parsedConfig : { provider: "codex", model: "fixture" });
+  const reviewer: RoleConfig | undefined = values["review-config"]
+    ? JSON.parse(readFileSync(path.resolve(values["review-config"]), "utf8"))
+    : undefined;
+  if (reviewer && !validRole(reviewer))
+    throw new Error("Supply an explicit provider and model in the review role configuration.");
+  const hasReviewerOverride = reviewer !== undefined;
+  const activeRoles = (id: CaseId) => {
+    const { station, mode } = cases[id];
+    if (mode !== "token-context") return [] as RoleConfig[];
+    const roles: RoleConfig[] = [];
+    if (station !== "publish") roles.push(roleFor(configured, station, "author") ?? author);
+    if (hasReviewerOverride || configured?.stations[station]?.reviewEnabled === true)
+      roles.push(reviewer ?? roleFor(configured, station, "review") ?? configured?.providers.review ?? author);
+    if (station === "plan" && configured?.discovery?.enabled === true) {
+      const discoveryBase = roleFor(configured, "plan", "author") ?? author;
+      roles.push(mergeRole(discoveryBase, configured.discovery.author));
+      roles.push(mergeRole(discoveryBase, configured.discovery.author));
+    }
+    if (["spec", "test-plan", "verify"].includes(station) && configured?.stations[station]?.specialistsEnabled === true) {
+      const specialistRole = roleFor(configured, station, "author") ?? author;
+      roles.push(specialistRole, specialistRole);
+    }
+    return roles;
+  };
+  if (values.live) {
+    const invalidRoleCase = ids.flatMap(id => activeRoles(id)).find(role => !validRole(role));
+    if (!validRole(author) || invalidRoleCase)
+      throw new Error("Live qualification requires an explicit provider and model for every configured author, review, discovery, and specialist role used by the selected stations.");
+  }
+  const callsPerMatrix = ids.reduce((count, id) => {
+    const item = cases[id];
+    if (item.mode === "token-context") {
+      return count + 2 * activeRoles(id).length;
+    }
+    return count + (item.mode === "checks" ? 2 : item.mode === "proposals" ? 3 : 4);
+  }, 0);
   const plannedCalls = iterations * callsPerMatrix;
   const maxCalls = values["max-calls"] ? number(values["max-calls"], "--max-calls", 1, 1000) : callsPerMatrix;
   if (values.live && values.offline) throw new Error("Select one of --live or --offline.");
   if (!values.live && !values.offline) {
-    console.log(JSON.stringify({ cases: ids, iterations, parallelPairs, plannedCalls, next: "Use --offline for fixtures or --live --config <pinned-role.json> for provider calls." }, null, 2));
+    console.log(JSON.stringify({ cases: ids, iterations, parallelPairs, plannedCalls, next: "Use --offline for fixtures or --live --config <pinned-role.json|kitchen.config.json> --max-calls <plannedCalls> for provider calls. A full Kitchen config measures its enabled station reviews, plan discovery, and specialists." }, null, 2));
     return;
   }
   if (values.live && (!values.config || plannedCalls > maxCalls))
     throw new Error(`Live qualification requires --config and a call cap of at least ${plannedCalls}. Use --max-calls for multiple iterations.`);
-  const author: RoleConfig = values.config ? JSON.parse(readFileSync(path.resolve(values.config), "utf8")) : { provider: "codex", model: "fixture" };
-  if (!author || !["codex", "claude", "deepseek"].includes(author.provider) || typeof author.model !== "string" || !author.model.trim())
-    throw new Error("Supply an explicit provider and model in the role configuration.");
   const effort = values["reasoning-effort"];
   if (effort !== undefined && (author.provider !== "codex" || !["low", "medium", "high", "xhigh"].includes(effort)))
     throw new Error("--reasoning-effort requires Codex and low, medium, high, or xhigh.");
@@ -200,7 +295,8 @@ async function main() {
   };
   const save = () => {
     writeFileSync(reportFile + ".tmp", JSON.stringify({
-      live, toolsEnabled, author, codexReasoningEffort: codexReasoningEffort ?? null, baseCommit, fixture, cases: ids, iterations, parallelPairs, plannedCalls, maxCalls,
+      live, toolsEnabled, author, reviewer: reviewer ?? null, sourceKitchenConfig: Boolean(configured),
+      codexReasoningEffort: codexReasoningEffort ?? null, baseCommit, fixture, cases: ids, iterations, parallelPairs, plannedCalls, maxCalls,
       callsStarted: calls, cancelled: controller.signal.aborted, quota, samples, comparisons: compare(samples, ids, iterations, live, toolsEnabled),
       qualityReview: "Fixture checks and a seeded-defect signal. Human blind review is required before rollout.",
     }, null, 2) + "\n");
@@ -219,12 +315,12 @@ async function main() {
     let embeddedSource = "";
     try {
       cpSync(fixture, workRoot, { recursive: true });
-      writeFileSync(path.join(workRoot, "kitchen.config.json"), JSON.stringify(fixtureConfig(id, arm === "opt-in", author, timeoutMs), null, 2));
+      writeFileSync(path.join(workRoot, "kitchen.config.json"), JSON.stringify(fixtureConfig(id, arm === "opt-in", author, timeoutMs, reviewer, configured), null, 2));
       const kitchen = new Kitchen({ root: workRoot, provider: async req => {
         if (!measured || !live) return pinned(req);
         if (calls >= maxCalls || controller.signal.aborted) throw new Error("Live qualification call limit or cancellation reached.");
         calls++;
-        const call: Call = { role: req.role, kind: req.kind ?? "author", evidence: req.runDir, status: "running", attempts: [] };
+        const call: Call = { role: req.role, kind: req.kind ?? req.role, evidence: req.runDir, status: "running", attempts: [] };
         sample.calls.push(call);
         save();
         try {
@@ -264,8 +360,10 @@ async function main() {
       measured = true;
       sample.status = "running";
       started = performance.now();
-      await kitchen.run(feature, target, { feedback: sample.fixedFeedback,
-        signal: AbortSignal.any([controller.signal, AbortSignal.timeout(timeoutMs * 3 + 15000)]) });
+      const stationOptions = { feedback: sample.fixedFeedback,
+        signal: AbortSignal.any([controller.signal, AbortSignal.timeout(timeoutMs * 3 + 15000)]) };
+      if (target === "publish") await kitchen.publish(feature, { preview: true, signal: stationOptions.signal });
+      else await kitchen.run(feature, target, stationOptions);
     } catch (error) {
       sample.status = measured ? "failed" : "setup-failed";
       sample.error = error instanceof Error ? error.message : String(error);

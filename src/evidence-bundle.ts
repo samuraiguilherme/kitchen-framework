@@ -6,7 +6,7 @@ import { sourceFiles } from "./git.ts";
 import { instructionFiles } from "./prompts.ts";
 import type { FeatureState, Station } from "./types.ts";
 
-export const contextPolicyVersion = 4;
+export const contextPolicyVersion = 5;
 export const bundleLimit = 24576;
 const excluded = /(?:^|\/)(?:\.env(?:\.[^/]*)?|\.git|\.kitchen|\.codex|\.claude|\.agents|node_modules)(?:\/|$)/i;
 export function mentionedPaths(text: string): string[] {

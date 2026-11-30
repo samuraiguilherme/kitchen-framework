@@ -15,7 +15,7 @@ import path from "node:path";
 import { runProcess } from "./process.ts";
 import type { ProcessResult } from "./process.ts";
 import { providerProgress } from "./provider-progress.ts";
-import { promptSections } from "./metrics.ts";
+import { normalizeProviderUsage, promptSections } from "./metrics.ts";
 import { generationLimit, summarizeTokenEvents } from "./token-budget.ts";
 import { codexCliEnvironment, resolveProviderExecutable } from "./provider-executable.ts";
 import {
@@ -622,10 +622,7 @@ async function invokeProviderAttempt(
       const envelope = JSON.parse(result.stdout);
       if (Number.isFinite(envelope.total_cost_usd) && envelope.total_cost_usd >= 0)
         metrics.reportedCostUsd = envelope.total_cost_usd;
-      if (envelope.usage)
-        metrics.usage = Object.fromEntries(Object.entries(envelope.usage).filter(
-          (entry): entry is [string, number] => typeof entry[1] === "number" && Number.isFinite(entry[1]),
-        ));
+      if (envelope.usage) metrics.usage = normalizeProviderUsage(envelope.usage);
     } catch { /* Partial responses may have no usage or cost. */ }
   }
   if (result.code !== 0)

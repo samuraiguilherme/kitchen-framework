@@ -3,6 +3,7 @@ import path from "node:path";
 import { performance } from "node:perf_hooks";
 import type { ProviderMetrics, ProviderRequest } from "./types.ts";
 import { deepseekEventFailure } from "./deepseek.ts";
+import { normalizeProviderUsage } from "./metrics.ts";
 
 // Restrict fail-fast to known sandbox setup failures, not ordinary tool exits or prose.
 const sandboxFailure =
@@ -154,11 +155,7 @@ export function providerProgress(request: ProviderRequest, probe = false) {
       metrics.toolCount = tools.size;
     }
     if (event?.usage && typeof event.usage === "object")
-      metrics.usage = Object.fromEntries(
-        Object.entries(event.usage).filter(
-          (entry): entry is [string, number] => typeof entry[1] === "number",
-        ),
-      );
+      metrics.usage = normalizeProviderUsage(event.usage);
     if (item?.type === "command_execution") {
       if (event.type === "item.started")
         report(`tool started: ${item.command}`);

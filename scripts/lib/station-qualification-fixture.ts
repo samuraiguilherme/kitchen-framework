@@ -16,6 +16,14 @@ const seededDefect = normalize.replace("return null;", 'return "";');
 const pinnedTests = [ [" \t", null], ["  MiXeD ", "mixed"], [null, null] ];
 
 export const cases = {
+  "token-intent": { station: "intent", mode: "token-context" },
+  "token-spec": { station: "spec", mode: "token-context" },
+  "token-plan": { station: "plan", mode: "token-context" },
+  "token-test-plan": { station: "test-plan", mode: "token-context" },
+  "token-unit-tests": { station: "unit-tests", mode: "token-context" },
+  "token-implementation": { station: "implementation", mode: "token-context" },
+  "token-verify": { station: "verify", mode: "token-context" },
+  "token-publish": { station: "publish", mode: "token-context" },
   discovery: { station: "plan", mode: "discovery" },
   "spec-specialists": { station: "spec", mode: "specialists" },
   "test-plan-specialists": { station: "test-plan", mode: "specialists" },
@@ -35,7 +43,7 @@ Blank or null email and SMS text produces an empty notification.
 ## Who is affected
 Existing email and SMS callers.
 ## What better looks like
-Both packages return null for blank or null text and preserve lowercase trimmed text for everything else.
+Both packages return null for blank or null text and preserve trimmed lowercase text for nonblank values.
 ## Out of scope
 Delivery and changes to the normalize API.
 ## Constraints
@@ -143,7 +151,14 @@ Use the email-unit profile for the email file and sms-unit for the SMS file. Acc
   return git(root, "rev-parse", "HEAD");
 }
 
-export function fixtureConfig(id: CaseId, candidate: boolean, author: RoleConfig, timeoutMs: number): Config {
+export function fixtureConfig(
+  id: CaseId,
+  candidate: boolean,
+  author: RoleConfig,
+  timeoutMs: number,
+  reviewer?: RoleConfig,
+  configured?: Pick<Config, "providers" | "stations" | "discovery">,
+): Config {
   const { station, mode } = cases[id];
   const profiles: Config["profiles"] = {};
   for (const name of packages) profiles[`${name}-unit`] = {
@@ -152,7 +167,25 @@ export function fixtureConfig(id: CaseId, candidate: boolean, author: RoleConfig
     parser: "vitest-json", timeoutMs: 5000,
     ...(mode === "checks" && candidate ? { parallelSafe: true } : {}),
   };
-  const stations: Config["stations"] = { [station]: { author } };
+  const sourceStation = configured?.stations[station];
+  const sourceAuthor = configured?.providers.author ?? author;
+  const mergeRole = (base: RoleConfig, override?: RoleConfig): RoleConfig => !override
+    ? base
+    : override.provider !== base.provider ? override : { ...base, ...override };
+  const effectiveAuthor = mode === "token-context"
+    ? { ...mergeRole(sourceAuthor, sourceStation?.author), compactContext: candidate }
+    : mergeRole(sourceAuthor, sourceStation?.author);
+  const stations: Config["stations"] = { [station]: { author: effectiveAuthor } };
+  const reviewEnabled = mode === "token-context" && (reviewer !== undefined || sourceStation?.reviewEnabled === true);
+  const effectiveReviewer = reviewer
+    ? mergeRole(configured?.providers.review ?? reviewer, reviewer)
+    : mergeRole(configured?.providers.review ?? author, sourceStation?.review);
+  if (reviewEnabled && effectiveReviewer) {
+    stations[station]!.review = { ...effectiveReviewer, compactContext: candidate };
+    stations[station]!.reviewEnabled = true;
+  }
+  if (mode === "token-context" && sourceStation?.specialistsEnabled === true)
+    stations[station]!.specialistsEnabled = true;
   if (candidate && mode === "specialists") stations[station]!.specialistsEnabled = true;
   if (candidate && mode === "proposals") {
     const paths = station === "unit-tests" ? testFiles : modules;
@@ -160,13 +193,28 @@ export function fixtureConfig(id: CaseId, candidate: boolean, author: RoleConfig
   }
   return {
     version: 1, base: "main", github: { repository: "" },
-    providers: { author: { provider: "codex" }, review: { provider: "codex" }, timeoutMs },
+    providers: {
+      author: configured?.providers.author ?? author,
+      review: reviewer ?? configured?.providers.review ?? author,
+      timeoutMs,
+    },
     profiles, stations,
     ...(candidate && mode === "discovery" ? { discovery: { enabled: true, author } } : {}),
+    ...(mode === "token-context" && station === "plan" && configured?.discovery?.enabled === true
+      ? { discovery: { enabled: true, author: {
+          ...mergeRole(
+            mergeRole(configured.providers.author, configured.stations.plan?.author),
+            configured.discovery.author,
+          ),
+          compactContext: candidate,
+        } } }
+      : {}),
   };
 }
 
 export const fixtureProvider = (target: Station): Provider => async req => {
+  if (req.role === "review")
+    return { summary: "Fixture review inspected the complete candidate and runner evidence.", findings: [] };
   const output: AuthorOutput = {
     summary: req.station === "verify"
       ? 'SMS normalize(null) returns an empty string instead of null in packages/sms/normalize.mjs.'
@@ -210,7 +258,10 @@ export async function scoreFixture(station: Station, record: StationRecord | und
   const score: Record<string, boolean> = { runnerGate: record?.status === "awaiting-approval" && gateReady(record.findings, record.checks, {}) };
   const output = record?.output;
   if (!output) return score;
-  if (station === "spec") {
+  if (station === "intent") {
+    const doc = output.document ?? "";
+    score.productIntent = /email/i.test(doc) && /sms/i.test(doc) && /null/i.test(doc) && /whitespace|blank/i.test(doc);
+  } else if (station === "spec") {
     const doc = output.document ?? "";
     score.observableCriteria = acceptanceIds(doc).length >= 2;
     score.bothPackages = /\bemail\b/i.test(doc) && /\bsms\b/i.test(doc);
