@@ -90,15 +90,21 @@ Choose one of these after Steps 1–3 have been measured:
 - **Author exploration guidance — implemented with Step 3:** use the same "evidence first, parallel reads, at most 6 tool rounds" line as Step 3. 11 turns → about 6.
 - With 4a dropped, closing the last gap needs 4b (Sonnet review, after `scripts/qualify-stations.ts`) or a measured `shadowSampleRate`.
 
-### Step 5: Make approval-time product work cheaper (no effect on run cost)
+### Step 5: Make approval-time product work cheaper (no effect on run cost) — partly implemented
 
 - Per-kind product models in `src/config.ts` and `productAuthorRole`/`productVerifierRole`: run extract, completeness, support and compliance on `claude-haiku-5-5`, and assess and verdict on `claude-sonnet-5-5`. Adopt this only after `kitchen evaluate product --live` shows no loss of agreement.
 - Assessment output: the evidence-table format still produces about 19k non-thinking output tokens. Drop the restated `statement`/`subject` fields that the runner already has by `ref`, and cap reasoning per claim.
 - Expected: about $0.80 once per approved candidate, instead of $2.28 on every run.
+- As built: `product.models` maps a product call kind to a model, applied to the role that makes the call (`productCallRole` in `src/config.ts`). It is empty by default, so nothing changes until it is set. The models are part of the analysis cache key, the per-decision assessment key, the evaluation fingerprint and the eligibility hash, so changing them invalidates stored evaluations and product-mode eligibility.
+- Not done: trimming the assessment output. The `subject`/`topic` fields are the model's classification, which the claim-matching and conflict logic consume, so removing them changes product semantics and needs its own evaluation.
+- To adopt: set `product.models`, then run `kitchen evaluate product-assess --live` and `kitchen evaluate product-acceptance --station plan --live` against labelled data and compare agreement with the current models. Those runs bill real model calls.
 
-### Optional: guard against no-op reruns
+### Optional: guard against no-op reruns — implemented
 
 There were 7 full plan runs in 3 days, each with `Human revision request: none`. If the inputs are unchanged since the last candidate (accepted documents, decisions, feedback, base commit), `kitchen run plan` should say so and require `--force`.
+
+- As built: at intent, spec, plan and test-plan, a rerun of an `awaiting-approval` candidate without feedback fails when the candidate's approval fingerprint (`reviewFingerprint`) still matches: upstream approvals, its own draft, product context and station configuration. The error shows the last run's cost. `--force` (or `force: true`) reruns anyway; that is now how a no-feedback rejection is expressed. Execution stations are not guarded, because their checks depend on the environment.
+- Caveat: the rad logs do not show whether those 7 runs had unchanged inputs; an edited draft or changed upstream document still reruns freely.
 
 ## Projection (per plan run, API-equivalent)
 

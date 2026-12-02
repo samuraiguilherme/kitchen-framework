@@ -235,6 +235,7 @@ export function evaluationFingerprint(input: {
   const pinned = Object.fromEntries(Object.entries(used).map(([name, role]) => [name, pinnedModel(role)]));
   const inputs = {
     kind: input.kind,
+    models: input.config.product?.models ?? null,
     station: input.station ?? null,
     dataset: input.datasetHash ?? hash(input.dataset ?? ""),
     labels: input.labelsHash ?? hash(input.labels ?? ""),

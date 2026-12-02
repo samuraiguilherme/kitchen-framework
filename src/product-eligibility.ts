@@ -68,6 +68,7 @@ export function stationEligibility(root: string, config: Config, loaded: LoadedA
       ? hash(JSON.stringify({
         station, mode, evaluations, policy: loaded.authority.policyFingerprint, authority: loaded.authority.id,
         author: productAuthorRole(config, station), verifier: productVerifierRole(config, station),
+        models: config.product?.models ?? null,
         review: config.stations[station]?.review ?? config.providers.review,
       }))
       : null,

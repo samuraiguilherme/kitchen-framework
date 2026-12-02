@@ -27,7 +27,18 @@ export interface ProductConfig {
   // deterministically from the run ID before any human outcome is known.
   // Unsampled candidates are analyzed at approval only. Default 1.
   shadowSampleRate?: number;
+  // Model override per product call kind, applied to the role that makes the
+  // call (for example "product-extract": "claude-haiku-5-5"). Keys are
+  // product-answer, product-extract, product-assess, product-support,
+  // product-compliance and product-acceptance. Changing it invalidates stored
+  // product evaluations, so product mode needs a fresh evaluation.
+  models?: Partial<Record<ProductCallKind, string>>;
 }
+export const productCallKinds = [
+  "product-answer", "product-extract", "product-assess",
+  "product-support", "product-compliance", "product-acceptance",
+] as const;
+export type ProductCallKind = typeof productCallKinds[number];
 
 // ---------------------------------------------------------------------------
 // Pinned authority (docs/product/policy.json and brief, read from git objects)

@@ -72,6 +72,7 @@ interface Options {
   // Defaults to "run" so these tests observe analysis with the station.
   analysisTiming?: "run" | "decision" | "approval";
   shadowSampleRate?: number;
+  models?: Record<string, string>;
 }
 
 function productFixture(options: Options = {}) {
@@ -87,6 +88,7 @@ function productFixture(options: Options = {}) {
   if (options.enabled !== false) config.product = {
     enabled: true, maxQuestionRounds: 2, analysisTiming: options.analysisTiming ?? "run",
     ...(options.shadowSampleRate === undefined ? {} : { shadowSampleRate: options.shadowSampleRate }),
+    ...(options.models ? { models: options.models } : {}),
   };
   writeFileSync(configFile, JSON.stringify(config));
   const calls: Request[] = [];
@@ -467,7 +469,8 @@ describe("blind shadow verdicts", () => {
     await kitchen.start("answer", { request: "Return 42." });
     await kitchen.run("answer", "intent");
     await kitchen.run("answer", "intent", { feedback: "Mention callers." });
-    await kitchen.run("answer", "intent");
+    // Rejecting an unchanged candidate is an explicit forced rerun.
+    await kitchen.run("answer", "intent", { force: true });
     expect(outcomes(events)).toEqual(["intent:revised", "intent:rejected"]);
     writeBrief(root, samplePolicy({ authorityPaths: [] }));
     git(root, "commit", "-am", "brief v2");
@@ -554,6 +557,17 @@ describe("deferred product analysis (product.analysisTiming)", () => {
     expect(kitchen.product.analysisPlan(state, "plan", "run-1")).toEqual({ timing: "approval", verdict: false });
   });
 
+  it("runs each product call kind on its configured model and keys cached assessments by it", async () => {
+    const { kitchen, calls } = productFixture({ models: { "product-extract": "small-model", "product-acceptance": "judge-model" } });
+    await kitchen.start("answer", { request: "Return 42." });
+    await kitchen.run("answer", "intent");
+    const models = (kind: string) => [...new Set(calls.filter((call) => call.kind === kind).map((call) => call.config.model))];
+    expect(models("product-extract")).toEqual(["small-model"]);
+    expect(models("product-acceptance")).toEqual(["judge-model"]);
+    expect(models("product-assess")).not.toContain("small-model");
+    expect(calls.filter((call) => !call.kind).every((call) => call.config.model !== "small-model")).toBe(true);
+  });
+
   it("approval timing skips the analysis at run time and records the blind verdict at approval", async () => {
     const { kitchen, calls, events, root } = productFixture({ analysisTiming: "approval" });
     await kitchen.start("answer", { request: "Return 42." });
@@ -585,7 +599,8 @@ describe("deferred product analysis (product.analysisTiming)", () => {
     await kitchen.start("answer", { request: "Return 42." });
     await kitchen.run("answer", "intent");
     await kitchen.run("answer", "intent", { feedback: "Mention callers." });
-    await kitchen.run("answer", "intent");
+    // Rejecting an unchanged candidate is an explicit forced rerun.
+    await kitchen.run("answer", "intent", { force: true });
     expect(productCalls(calls)).toBe(0);
     expect(ofType(events, "verdict")).toEqual([]);
     expect(outcomes(events)).toEqual([]);
@@ -597,7 +612,8 @@ describe("deferred product analysis (product.analysisTiming)", () => {
     await kitchen.run("answer", "intent");
     expect(ofType(events, "verdict")).toEqual([]);
     await kitchen.run("answer", "intent", { feedback: "Mention callers." });
-    await kitchen.run("answer", "intent");
+    // Rejecting an unchanged candidate is an explicit forced rerun.
+    await kitchen.run("answer", "intent", { force: true });
     await kitchen.approve("answer", "intent", { actor: "chef" });
     expect(ofType(events, "verdict")).toHaveLength(3);
     expect(outcomes(events)).toEqual(["intent:revised", "intent:rejected", "intent:approved"]);

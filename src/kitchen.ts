@@ -115,6 +115,8 @@ const sessionPolicyVersion = 1;
 interface RunOptions {
   ask?: (question: string) => Promise<string>;
   feedback?: string;
+  // Regenerate a document candidate even though nothing it depends on changed.
+  force?: boolean;
   // Resume a requested autonomous revision (product agent feedback).
   resumeRevision?: string;
   // Set internally while running a revision: feedback came from the agent.
@@ -765,6 +767,21 @@ export class Kitchen {
           "Revising accepted tests requires a human explanation referencing the affected AC-n requirement.",
         );
       const pending = state.stations[station];
+      // A document candidate depends only on its inputs (accepted upstream
+      // documents, product context, its own edited draft, station config).
+      // With none of them changed and no feedback, a rerun repeats the same
+      // model work for a statistically similar draft.
+      if (
+        docs.includes(station) && pending?.status === "awaiting-approval" && !revision &&
+        !options.force && !options.feedback?.trim() && pending.reviewFingerprint &&
+        pending.reviewFingerprint === await this.fingerprint(state, station)
+      ) {
+        const usage = summarizeProviderUsage(pending.metrics?.providers ?? []);
+        const cost = usage.callsWithCost ? ` (last run: $${usage.reportedCostUsd.toFixed(2)} reported provider cost)` : "";
+        throw new Error(
+          `The ${station} candidate from run ${pending.runId} is awaiting approval, and nothing it depends on has changed since it was produced. A rerun repeats the same model work${cost}. Approve it, give revision feedback with --feedback-file, edit the draft, or pass --force to reject it and generate a new candidate.`,
+        );
+      }
       if (pending?.status === "awaiting-approval") {
         const previousMetrics = pending.metrics;
         const promptBytes = previousMetrics?.promptBytes.reduce((sum, prompt) => sum + prompt.total, 0);

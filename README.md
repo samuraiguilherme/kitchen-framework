@@ -80,6 +80,8 @@ Run and accept each row before advancing. Each execution station makes one autho
 
 When resuming `awaiting-input`, an interactive `run` asks the saved questions before calling the author again. Each answer is saved immediately, so interrupted input resumes at the remaining questions. A non-interactive `run` without feedback returns the pending state without another provider call. Feedback is retained in the conversation even when the author asks more questions.
 
+A document station (intent, spec, plan, test-plan) refuses to rerun a candidate that is awaiting approval when nothing it depends on has changed and you give no feedback: same accepted upstream documents, product context, draft and station configuration. Such a rerun would repeat the same model work. Approve the candidate, give `--feedback-file`, edit the draft, or pass `--force` to reject it and generate a new one.
+
 Unresolved author questions take precedence over any bundled draft or file proposals. The runner retains the response as local evidence but applies no changes or checks and skips independent review until a fresh candidate contains no questions. Interactive runs collect answers before requesting that candidate; non-interactive runs pause with `awaiting-input`.
 
 | Increment | Station        | Reviewable result                                                                          |
@@ -201,6 +203,8 @@ Optional settings: `author` and `verifier` roles (they default to `providers.aut
 
 `shadowSampleRate` (0 to 1, default 1) gives a blind verdict to only that fraction of shadow candidates. The fraction is chosen from the run ID before any outcome is known, so agreement stays unbiased. Unsampled candidates are analyzed at approval, without a verdict.
 
+`models` overrides the model per product call kind, for the role that makes the call: `product-answer`, `product-extract` (which also runs the completeness passes), `product-assess`, `product-support`, `product-compliance` and `product-acceptance`. For example `{ "product-extract": "claude-haiku-5-5", "product-support": "claude-haiku-5-5", "product-compliance": "claude-haiku-5-5", "product-assess": "claude-sonnet-5-5" }`. Changing it invalidates stored product evaluations, so a station in product mode needs `kitchen evaluate` again; check with `--live` that agreement holds before relying on cheaper models.
+
 The cost of deferred analysis is added to the candidate's own run in `metrics.json`. `kitchen usage [<feature>] [--station <s>] [--since <date>] [--json]` reports provider cost, cache-write, cache-read and output tokens, turns and tool calls per station, call and run.
 
 How it works:
@@ -229,7 +233,7 @@ kitchen product adopt completion-notifications --ref origin/main --actor your-na
 
 Before the agent may approve anything (a later phase), its judgments are measured against human labels. Two sources of evidence exist today:
 
-- **Shadow verdicts.** Set a station to `"shadow"` in `docs/product/policy.json` (`approval`). When a candidate there reaches `awaiting-approval`, the agent records whether it would approve, revise or escalate, before you decide. Verdicts stay out of `status`, reports and documents so they cannot anchor your review, and they never block a station. Your later decision is linked to the verdict: approved, revised (rerun with feedback) or rejected (rerun without it). A candidate that went stale first is invalidated and not counted.
+- **Shadow verdicts.** Set a station to `"shadow"` in `docs/product/policy.json` (`approval`). When a candidate there reaches `awaiting-approval`, the agent records whether it would approve, revise or escalate, before you decide. Verdicts stay out of `status`, reports and documents so they cannot anchor your review, and they never block a station. Your later decision is linked to the verdict: approved, revised (rerun with feedback) or rejected (rerun without it, which needs `--force` when nothing changed). A candidate that went stale first is invalidated and not counted.
 
   ```powershell
   kitchen product agreement

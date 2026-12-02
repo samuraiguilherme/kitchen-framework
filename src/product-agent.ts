@@ -2,7 +2,7 @@ import { existsSync, mkdtempSync, readFileSync, rmdirSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { gateReady, hash, safePath, stationOrder } from "./domain.ts";
-import { productAuthorRole, productVerifierRole } from "./config.ts";
+import { productAuthorRole, productCallRole, productVerifierRole } from "./config.ts";
 import { assetsRoot } from "./prompts.ts";
 import { humanOnlyViolations, policyPath, type LoadedAuthority } from "./product-authority.ts";
 import { quoteMatches, renderClaims, validateClaims, type ClaimValidationResult, type ComplianceInput, type ResolvedSource, type SupportInput } from "./product-claims.ts";
@@ -147,7 +147,7 @@ function request(
   const role = isolated ? "review" as const : "author" as const;
   const cwd = isolated ? mkdtempSync(path.join(tmpdir(), "kitchen-product-verifier-")) : context.state.worktree;
   context.metrics?.promptBytes.push({ role: `${kind}-${label}`, sections: {}, total: Buffer.byteLength(prompt), fingerprint: hash(prompt) });
-  const config = use === "verifier" ? productVerifierRole(context.config, context.station) : productAuthorRole(context.config, context.station);
+  const config = productCallRole(context.config, context.station, use, kind);
   const run = async () => {
     if (context.signal?.aborted) throw new Error("Station cancelled.");
     try {
@@ -381,6 +381,7 @@ export function productAnalysisFingerprint(
       [station, record?.productContext?.provenance ?? []]),
     authorRole: productAuthorRole(context.config, context.station),
     verifierRole: productVerifierRole(context.config, context.station),
+    models: context.config.product?.models ?? null,
     rubrics: ["product-extract", "product-assess", "product-support", "product-compliance"]
       .map((name) => [name, rubricText(name)]),
     sharedContext: sharedPromptContext(context),
@@ -687,6 +688,7 @@ export function decisionAssessmentKey(context: ProductContext, decision: Extract
     shared,
     authorRole: productAuthorRole(context.config, context.station),
     verifierRole: productVerifierRole(context.config, context.station),
+    models: context.config.product?.models ?? null,
     rubrics: ["product-assess", "product-support", "product-compliance"].map((name) => [name, rubricText(name)]),
   }));
 }

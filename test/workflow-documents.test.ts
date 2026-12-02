@@ -70,6 +70,25 @@ it("gives only the plan review a runner-verified check of the candidate's paths"
     expect(prompt("author")).not.toContain("PLAN PATH CHECK");
   });
 
+it("refuses to regenerate a waiting document candidate whose inputs have not changed", async () => {
+    const setup = fixture();
+    const kitchen = new Kitchen({ root: setup.root, github: setup.gateway, provider: setup.provider });
+    await kitchen.start("answer", { request: "Return 42 instead of 0." });
+    const first = await kitchen.run("answer", "intent");
+    expect(first.stations.intent?.status).toBe("awaiting-approval");
+    const calls = setup.calls.length;
+    await expect(kitchen.run("answer", "intent")).rejects.toThrow(/nothing it depends on has changed[^]*--force/);
+    expect(setup.calls.length).toBe(calls);
+    const forced = await kitchen.run("answer", "intent", { force: true });
+    expect(forced.stations.intent?.runId).not.toBe(first.stations.intent?.runId);
+    const feedback = await kitchen.run("answer", "intent", { feedback: "Mention the return value." });
+    expect(feedback.stations.intent?.runId).not.toBe(forced.stations.intent?.runId);
+    const draft = path.join(feedback.worktree, "docs/features/answer/intent.md");
+    writeFileSync(draft, readFileSync(draft, "utf8") + "\nOperator edit.\n");
+    const edited = await kitchen.run("answer", "intent");
+    expect(edited.stations.intent?.runId).not.toBe(feedback.stations.intent?.runId);
+  });
+
 it("rejects intent questions bundled with a draft or implementation proposal before applying changes", async () => {
     const setup = fixture(0, { intent: { reviewEnabled: true } });
     let questioned = false;

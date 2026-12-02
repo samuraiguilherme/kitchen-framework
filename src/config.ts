@@ -3,6 +3,7 @@ import path from "node:path";
 import type { Config, Profile, ProposalGroups, RoleConfig, Station } from "./types.ts";
 import { isProposalStation, isSpecialistStation, stationOrder, validateFeature } from "./domain.ts";
 import { validateDeepSeekConfig } from "./deepseek.ts";
+import { productCallKinds, type ProductCallKind } from "./product-types.ts";
 
 function mergeRole(
   base: RoleConfig,
@@ -214,7 +215,7 @@ export function loadConfig(
     const product = config.product;
     if (!isRecord(product as unknown)) throw new Error("product must be an object.");
     const unknown = Object.keys(product).filter(
-      (key) => !["enabled", "author", "verifier", "maxQuestionRounds", "maxRevisions", "storeLockTimeoutMs", "analysisTiming", "shadowSampleRate"].includes(key),
+      (key) => !["enabled", "author", "verifier", "maxQuestionRounds", "maxRevisions", "storeLockTimeoutMs", "analysisTiming", "shadowSampleRate", "models"].includes(key),
     );
     if (unknown.length) throw new Error(`Unknown product settings: ${unknown.join(", ")}.`);
     if (product.analysisTiming !== undefined && !["run", "decision", "approval"].includes(product.analysisTiming))
@@ -222,6 +223,11 @@ export function loadConfig(
     if (product.shadowSampleRate !== undefined &&
       (typeof product.shadowSampleRate !== "number" || !(product.shadowSampleRate >= 0 && product.shadowSampleRate <= 1)))
       throw new Error("product.shadowSampleRate must be a number from 0 to 1.");
+    if (product.models !== undefined && (
+      !product.models || typeof product.models !== "object" || Array.isArray(product.models) ||
+      Object.entries(product.models).some(([kind, model]) =>
+        !(productCallKinds as readonly string[]).includes(kind) || typeof model !== "string" || !model.trim())))
+      throw new Error(`product.models maps product call kinds (${productCallKinds.join(", ")}) to model names.`);
     if (product.enabled !== undefined && typeof product.enabled !== "boolean")
       throw new Error("product.enabled must be a boolean.");
     if (product.maxQuestionRounds !== undefined &&
@@ -244,6 +250,12 @@ export const productAuthorRole = (config: Config, station: Station): RoleConfig 
   config.product?.author ?? config.stations[station]?.author ?? config.providers.author;
 export const productVerifierRole = (config: Config, station: Station): RoleConfig =>
   config.product?.verifier ?? config.stations[station]?.review ?? config.providers.review;
+// The role that makes one product call, with any product.models override.
+export function productCallRole(config: Config, station: Station, use: "author" | "verifier", kind: string): RoleConfig {
+  const role = use === "verifier" ? productVerifierRole(config, station) : productAuthorRole(config, station);
+  const model = config.product?.models?.[kind as ProductCallKind];
+  return model ? { ...role, model } : role;
+}
 function configDiscoveryFallback(shared: Partial<Config>, local: Partial<Config>): RoleConfig {
   return local.stations?.plan?.author ?? shared.stations?.plan?.author ??
     mergeRole(mergeRole({ provider: "codex" }, shared.providers?.author), local.providers?.author);

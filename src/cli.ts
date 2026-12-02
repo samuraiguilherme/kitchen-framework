@@ -27,7 +27,7 @@ const usage = `Local Development Kitchen
   kitchen init [--base <branch>] [--author <codex|claude>] [--review <codex|claude>] [--product]
   kitchen doctor
   kitchen start <feature> --request-file <path> [--issue <url>]
-  kitchen run <feature> <station> [--feedback-file <path>] [--observations <json>]
+  kitchen run <feature> <station> [--feedback-file <path>] [--observations <json>] [--force]
   kitchen prepare <feature> --preparation <json>
   kitchen approve <feature> <station> --actor <name> [--resolutions <json>] [--minutes <n>] [--expect-run <id>]
   kitchen autopilot <feature> [--until <station>] [--json]
@@ -96,6 +96,7 @@ async function main(): Promise<void> {
       until: { type: "string" },
       "expect-run": { type: "string" },
       since: { type: "string" },
+      force: { type: "boolean" },
     },
   });
   if (values.help || !positionals.length) {
@@ -374,6 +375,7 @@ async function main(): Promise<void> {
         await kitchen.run(feature, chosen, {
           ask,
           feedback,
+          force: values.force,
           signal: controller.signal,
           observations,
           onProgress: (message) => console.error(message),

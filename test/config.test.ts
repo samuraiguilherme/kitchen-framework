@@ -276,6 +276,12 @@ describe("machine-local Kitchen configuration", () => {
       timeoutMs: 600000,
     });
   });
+  it("validates product model overrides per call kind", () => {
+    const product = (models: unknown) => fixture({ product: { enabled: false, models } });
+    expect(loadConfig(product({ "product-extract": "claude-haiku-5-5" })).product?.models).toEqual({ "product-extract": "claude-haiku-5-5" });
+    for (const models of [{ "product-unknown": "m" }, { "product-assess": "" }, ["product-assess"]])
+      expect(() => loadConfig(product(models))).toThrow(/product.models maps product call kinds/);
+  });
   it("accepts a positive maxBudgetUsd for Claude roles only", () => {
     expect(loadConfig(fixture({ providers: { review: { provider: "claude", maxBudgetUsd: 1.2 } } })).providers.review.maxBudgetUsd).toBe(1.2);
     for (const author of [{ provider: "codex", maxBudgetUsd: 1 }, { provider: "claude", maxBudgetUsd: 0 }, { provider: "claude", maxBudgetUsd: "1" }])
