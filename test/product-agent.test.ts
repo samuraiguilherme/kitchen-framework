@@ -182,6 +182,41 @@ describe("product prompt compaction", () => {
     expect(duplicateQuote.result.reasons[0]).toContain("ambiguous evidence");
   });
 
+  it("reuses cached assessments of unchanged decisions and assesses only the rest", async () => {
+    const quote = { source: "brief", path: "docs/product/vision.md", startLine: 3, endLine: 3, text: "The answer service always returns 42." };
+    const assessed: string[][] = [];
+    const provider = async (request: ProviderRequest) => {
+      if (request.kind === "product-assess") {
+        const refs = [...request.prompt.matchAll(/"ref": "(d\d+)"/g)].map((match) => match[1]!);
+        assessed.push(refs);
+        return {
+          evidence: [{ id: "e1", quote }],
+          assessments: refs.map((ref) => ({ ref, topic: "answers", subject: "value", appliesTo: { topics: ["answers"], global: false }, conflicts: [],
+            claims: [{ id: "c1", kind: "intent", text: "The answer service returns 42.", derivation: "direct", premises: [], quoteRefs: ["e1"] }] })),
+        };
+      }
+      if (request.kind === "product-support") {
+        const cases = [...request.prompt.matchAll(/"caseId": "(case-\d+)"/g)].map((match) => match[1]!);
+        return { cases: [...new Set(cases)].map((caseId) => ({ caseId, claims: [{ id: `${caseId}::c1`, verdict: "entailed", reason: "ok" }], coverage: "complete", reason: "ok" })) };
+      }
+      if (request.kind === "product-compliance") {
+        const cases = [...request.prompt.matchAll(/"caseId": "(case-\d+)"/g)].map((match) => match[1]!);
+        return { cases: [...new Set(cases)].map((caseId) => ({ caseId, verdict: "compliant", refs: [], reason: "ok" })) };
+      }
+      throw new Error(`unexpected ${request.kind}`);
+    };
+    const store = new Map<string, Awaited<ReturnType<typeof assessDecisions>>[number]>();
+    const cache = { get: (key: string) => store.get(key), put: (key: string, outcome: Awaited<ReturnType<typeof assessDecisions>>[number]) => { store.set(key, outcome); } };
+    const first = await assessDecisions(context(provider), [decision("d1", 1, "The answer service returns 42.")], cache);
+    expect(first[0]!.outcome).toBe("pass");
+    expect(store.size).toBe(1);
+    // The same decision moved down a line and a new one appeared.
+    const moved = { ...decision("d1", 1, "The answer service returns 42."), ref: "d2", location: { ...decision("d1", 1, "The answer service returns 42.").location, startLine: 2, endLine: 2 } };
+    const second = await assessDecisions(context(provider), [moved, decision("d3", 3, "Callers get 42 on every request.")], cache);
+    expect(assessed).toEqual([["d1"], ["d3"]]);
+    expect(second.map((outcome) => [outcome.decision.ref, outcome.decision.location.startLine, outcome.outcome])).toEqual([["d2", 2, "pass"], ["d3", 3, "pass"]]);
+  });
+
   it("sends acceptance only the pass count plus every non-passing assessment", async () => {
     let prompt = "";
     await acceptCandidate(context(async (request) => {

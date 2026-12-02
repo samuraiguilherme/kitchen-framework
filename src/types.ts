@@ -63,6 +63,8 @@ export interface ProviderMetrics {
   firstToolMs?: number;
   actionableOutputMs?: number;
   toolCount: number;
+  /** Model turns the provider reported (Claude `num_turns`). */
+  turns?: number;
   usage?: Record<string, number>;
   reportedCostUsd?: number;
   tokens?: TokenMetrics;

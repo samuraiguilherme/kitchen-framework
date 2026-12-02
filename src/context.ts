@@ -1,6 +1,6 @@
 import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
-import { instructions } from "./prompts.ts";
+import { documentedStations, instructions, stationDocuments } from "./prompts.ts";
 import { git } from "./git.ts";
 import { loadConfig } from "./config.ts";
 import { readPreparation } from "./preparation.ts";
@@ -36,16 +36,9 @@ export async function buildContext(
   evidenceOptions: { codeFingerprint?: string; persist?: boolean; enabled?: boolean } = {},
 ): Promise<string> {
   const config = loadConfig(configRoot);
-  const selected: Record<Station, string[]> = {
-    intent: [],
-    spec: ["intent"],
-    plan: ["intent", "spec"],
-    "test-plan": ["intent", "spec", "plan"],
-    "unit-tests": ["spec", "plan", "test-plan"],
-    implementation: ["spec", "plan", "test-plan"],
-    verify: ["intent", "spec", "plan", "test-plan"],
-    publish: ["intent", "spec", "plan", "test-plan", "verification"],
-  };
+  const selected = Object.fromEntries(
+    Object.entries(stationDocuments).map(([name, documents]) => [name, [...documents]]),
+  ) as Record<Station, string[]>;
   // A rerun needs the operator-edited candidate, without repeating it in state/diff.
   if (["intent", "spec", "plan", "test-plan"].includes(station))
     selected[station].push(station);
@@ -69,6 +62,9 @@ export async function buildContext(
     ...selected[station], station,
     ...(execution ? ["unit-tests", "implementation"] : []),
   ]);
+  // Approved stations whose document is above: the document is what was
+  // accepted, so their review findings and summary would only repeat it.
+  const documented = compact ? documentedStations(state, station) : new Set<string>();
   const records = Object.entries(state.stations).filter(([name, record]) =>
     !compact || relevant.has(name) ||
     record?.findings.some((finding) => finding.blocking) ||
@@ -79,7 +75,7 @@ export async function buildContext(
       Object.fromEntries(
         records.map(([name, record]) => [
           name,
-          {
+          documented.has(name) ? { status: record?.status } : {
             status: record?.status,
             ...(!compact ? { runId: record?.runId, commit: record?.commit } : {}),
             summary: !compact || relevant.has(name) ? record?.summary : undefined,

@@ -191,7 +191,17 @@ Then enable it in `kitchen.config.json` and run `kitchen doctor`, which validate
 { "product": { "enabled": true } }
 ```
 
-Optional settings: `author` and `verifier` roles (they default to `providers.author` and `providers.review`), `maxQuestionRounds` (default 3) and `storeLockTimeoutMs` (default 30000).
+Optional settings: `author` and `verifier` roles (they default to `providers.author` and `providers.review`), `maxQuestionRounds` (default 3), `storeLockTimeoutMs` (default 30000), `analysisTiming` and `shadowSampleRate` (see below).
+
+`analysisTiming` sets when the candidate analysis (decision extraction and assessment) and the shadow verdict run on stations whose policy approval mode is `"human"` or `"shadow"`. Product-mode stations always analyze with the run, because their verdict gates approval.
+
+- `"decision"` (default): the analysis runs when you decide on the candidate, either by approving it or by rerunning the station (revise or reject). Every decided candidate gets a verdict. A candidate you never act on costs nothing. Human-mode stations have no verdict, so their analysis waits for `kitchen approve`.
+- `"approval"`: the analysis runs only when you call `kitchen approve`, before the approval is recorded. Reruns never pay for it, but shadow agreement then covers only approved candidates.
+- `"run"`: the analysis runs with the station, as before.
+
+`shadowSampleRate` (0 to 1, default 1) gives a blind verdict to only that fraction of shadow candidates. The fraction is chosen from the run ID before any outcome is known, so agreement stays unbiased. Unsampled candidates are analyzed at approval, without a verdict.
+
+The cost of deferred analysis is added to the candidate's own run in `metrics.json`. `kitchen usage [<feature>] [--station <s>] [--since <date>] [--json]` reports provider cost, cache-write, cache-read and output tokens, turns and tool calls per station, call and run.
 
 How it works:
 
@@ -226,7 +236,7 @@ Before the agent may approve anything (a later phase), its judgments are measure
   kitchen product agreement ui-enhancement --reveal-shadow --export disagreements.json
   ```
 
-  The report counts every candidate you decided, not only approvals. `--reveal-shadow` shows verdicts still waiting for you; `--export` writes the disagreements as labelled acceptance cases.
+  The report counts every candidate that has a verdict and a decision. With the default `product.analysisTiming` (`"decision"`) or `"run"`, that is every candidate you decided, not only approvals. With `"approval"`, only approved candidates get verdicts. `--reveal-shadow` shows verdicts still waiting for you; `--export` writes the disagreements as labelled acceptance cases.
 
 - **Evaluation runs.** `kitchen evaluate` runs the real agent on labelled cases. `product-answer` checks answers (supported answers, plus traps that must escalate: unsupported assumptions, reserved topics, irrelevant quotes, invalid inferences, omitted exceptions). `product-assess` checks the candidate decisions it finds, with one-to-one matching against expected decisions. `product-acceptance` checks approve, revise and escalate verdicts per station.
 

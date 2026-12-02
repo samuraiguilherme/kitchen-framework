@@ -211,9 +211,14 @@ export function loadConfig(
     const product = config.product;
     if (!isRecord(product as unknown)) throw new Error("product must be an object.");
     const unknown = Object.keys(product).filter(
-      (key) => !["enabled", "author", "verifier", "maxQuestionRounds", "maxRevisions", "storeLockTimeoutMs"].includes(key),
+      (key) => !["enabled", "author", "verifier", "maxQuestionRounds", "maxRevisions", "storeLockTimeoutMs", "analysisTiming", "shadowSampleRate"].includes(key),
     );
     if (unknown.length) throw new Error(`Unknown product settings: ${unknown.join(", ")}.`);
+    if (product.analysisTiming !== undefined && !["run", "decision", "approval"].includes(product.analysisTiming))
+      throw new Error("product.analysisTiming must be run, decision or approval.");
+    if (product.shadowSampleRate !== undefined &&
+      (typeof product.shadowSampleRate !== "number" || !(product.shadowSampleRate >= 0 && product.shadowSampleRate <= 1)))
+      throw new Error("product.shadowSampleRate must be a number from 0 to 1.");
     if (product.enabled !== undefined && typeof product.enabled !== "boolean")
       throw new Error("product.enabled must be a boolean.");
     if (product.maxQuestionRounds !== undefined &&

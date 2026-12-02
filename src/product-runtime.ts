@@ -21,6 +21,13 @@ import type { DecisionEntry, FeatureEvent, ProductQuestion, ProductStationState,
 import type { Config, ConversationEntry, FeatureState, Finding, Provider, RunMetrics, Station, StationRecord } from "./types.ts";
 
 const now = () => new Date().toISOString();
+// Deterministic per run and fixed before any human outcome, so the sampled
+// verdicts stay an unbiased subset of decided candidates.
+export function sampledForShadow(runId: string, rate: number): boolean {
+  if (rate >= 1) return true;
+  if (rate <= 0) return false;
+  return Number.parseInt(hash(`shadow-sample:${runId}`).slice(0, 8), 16) / 0x100000000 < rate;
+}
 const normalizeQuestion = (text: string) => text.replace(/\s+/g, " ").trim().toLowerCase();
 
 export interface ProductRunOptions {
@@ -520,7 +527,15 @@ export class ProductRuntime {
     } else {
       if (options.metrics) options.metrics.productAnalysisCache!.misses++;
       extraction = await extractDecisions(context, candidate);
-      outcomes = await assessDecisions(context, extraction.decisions);
+      // Per-decision reuse: a revised candidate reassesses only what changed.
+      const keyOf = (key: string) => `assessment-cache:${station}:${key}`;
+      const prior = new Map(events.all()
+        .filter((event) => event.type === "assessment-cache" && event.station === station)
+        .map((event) => [event.key, event.outcome as AssessmentOutcome]));
+      outcomes = await assessDecisions(context, extraction.decisions, {
+        get: (key) => prior.get(keyOf(key)),
+        put: (key, outcome) => { events.append({ type: "assessment-cache", key: keyOf(key), station, runId: record.runId, outcome }); },
+      });
       events.append({
         type: "analysis-cache",
         key: `analysis-cache:${station}:${analysisHash}`,
@@ -576,6 +591,26 @@ export class ProductRuntime {
     return this.loaded(state).policy.approval[station] ?? "human";
   }
 
+  // When this candidate's analysis runs, and whether it gets a blind
+  // verdict. Product mode always runs with the station: its verdict gates
+  // approval. Elsewhere nothing waits on the analysis, so it can wait for a
+  // human decision (see ProductConfig.analysisTiming).
+  analysisPlan(state: FeatureState, station: Station, runId: string): { timing: "run" | "decision" | "approval"; verdict: boolean } {
+    const mode = this.approvalMode(state, station);
+    if (mode === "product") return { timing: "run", verdict: true };
+    const config = this.config().product;
+    const verdict = mode === "shadow" && sampledForShadow(runId, config?.shadowSampleRate ?? 1);
+    const timing = config?.analysisTiming ?? "decision";
+    // Without a verdict the analysis only adds advisory findings and the
+    // provenance an approved document needs, so approval is early enough.
+    return { timing: timing === "run" || verdict ? timing : "approval", verdict };
+  }
+
+  // Whether this candidate already has its extraction and assessment.
+  analyzed(state: FeatureState, station: Station, runId: string): boolean {
+    return this.events(state).byKey(`assessment:${station}:${runId}`) !== undefined;
+  }
+
   // Records the agent's acceptance verdict for a candidate that has reached
   // awaiting-approval, before any human decision. Never blocks the station:
   // a failed verdict call is recorded as shadow-skipped. Verdicts live only in
@@ -590,6 +625,7 @@ export class ProductRuntime {
     retrySkipped = false,
   ): Promise<void> {
     if (this.approvalMode(state, station) === "human") return;
+    if (!this.analysisPlan(state, station, record.runId).verdict) return;
     const events = this.events(state);
     // One verdict per candidate and eligibility: the first is the blind one
     // recorded before any human decision; a later one is computed only when

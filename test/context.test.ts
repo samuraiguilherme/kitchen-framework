@@ -115,7 +115,9 @@ describe("station-specific context", () => {
     state.conversation.push({ role: "operator", station: "plan", text: "Keep AC-1 and AC-2.", at: "now" });
     const prompt = stationPrompt(state, "plan", "author", "context", "Keep AC-1 and AC-2.", true, true);
     expect(prompt.match(/Keep AC-1 and AC-2\./g)).toHaveLength(1);
-    expect(prompt).toContain(state.conversation[0]!.text);
+    // The approved intent document records the intent-station answer.
+    expect(prompt).not.toContain(state.conversation[0]!.text);
+    expect(prompt).toContain("turns from approved stations whose documents appear in Context are omitted: intent, spec");
     expect(prompt).toContain("- author:");
     expect(prompt).not.toContain("- reviewer:");
     const review = stationPrompt(state, "plan", "review", "context", "", true, true);
@@ -132,7 +134,34 @@ describe("station-specific context", () => {
     expect(prompt.indexOf("Rubric:")).toBeLessThan(prompt.indexOf("Feature:"));
     expect(prompt.indexOf("Existing template")).toBeLessThan(prompt.indexOf("Original request:"));
     expect(prompt.match(/Add a column sort button in demo-web\./g)).toHaveLength(1);
-    expect(prompt).toContain('"Sort only the selected column; keep other columns unchanged."');
+    expect(prompt).not.toContain("Sort only the selected column");
+    // Without compaction, and while intent is not yet approved, the turn stays.
+    expect(stationPrompt(state, "plan", "author", "context", "", false, false)).toContain('"Sort only the selected column; keep other columns unchanged."');
+    state.stations.intent!.status = "stale";
+    expect(stationPrompt(state, "plan", "author", "context", "", false, true)).toContain('"Sort only the selected column; keep other columns unchanged."');
+  });
+
+  it("keeps only the status of approved stations whose documents are in the context", async () => {
+    const { root, state } = fixture();
+    state.stations.spec!.findings = [{ id: "old", rule: "AC-1", blocking: false, evidence: "APPROVED_SPEC_FINDING", consequence: "c", resolution: "r" }];
+    state.stations.spec!.summary = "APPROVED_SPEC_SUMMARY";
+    state.stations.plan!.status = "awaiting-approval";
+    state.stations.plan!.findings = [{ id: "current", rule: "AC-1", blocking: true, evidence: "CURRENT_PLAN_FINDING", consequence: "c", resolution: "r" }];
+    const compact = await buildContext(state, "plan", root, true);
+    const runState = compact.split("LOCAL RUN STATE (full outputs/evidence remain in runner artifacts):\n")[1]!.split("\n")[0]!;
+    expect(JSON.parse(runState).spec).toEqual({ status: "approved" });
+    expect(compact).not.toContain("APPROVED_SPEC_FINDING");
+    expect(compact).not.toContain("APPROVED_SPEC_SUMMARY");
+    expect(compact).toContain("CURRENT_PLAN_FINDING");
+    expect(await buildContext(state, "plan", root, false)).toContain("APPROVED_SPEC_FINDING");
+  });
+
+  it("sends identical instruction files once", async () => {
+    const { root, state, write } = fixture();
+    write("CLAUDE.md", "ROOT_REQUIRED_INSTRUCTION");
+    const context = await buildContext(state, "intent", root);
+    expect(context.match(/ROOT_REQUIRED_INSTRUCTION/g)).toHaveLength(1);
+    expect(context).toContain("FILE CLAUDE.md (same content as AGENTS.md)");
   });
 
   it("keeps cross-station blockers and required documents while pruning unrelated state and profiles", async () => {

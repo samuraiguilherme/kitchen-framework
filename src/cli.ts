@@ -20,6 +20,7 @@ import {
   retractDecision,
 } from "./product-commands.ts";
 import { readTimings, renderTimings } from "./timings.ts";
+import { readUsage, renderUsage } from "./usage.ts";
 import type { FeatureState, Station } from "./types.ts";
 
 const usage = `Local Development Kitchen
@@ -33,6 +34,7 @@ const usage = `Local Development Kitchen
   kitchen status <feature>
   kitchen report <feature> [--output <path>]
   kitchen timings <feature> [--json]
+  kitchen usage [<feature>] [--station <s>] [--since <iso-date>] [--json]
   kitchen evaluate <station> [--labels <json>] [--live]
   kitchen evaluate <product-answer|product-assess|product-acceptance> [--station <s>] [--dataset <json>] [--labels <json>] [--repeats <n>] [--live]
   kitchen publish <feature> --preview
@@ -93,6 +95,7 @@ async function main(): Promise<void> {
       export: { type: "string" },
       until: { type: "string" },
       "expect-run": { type: "string" },
+      since: { type: "string" },
     },
   });
   if (values.help || !positionals.length) {
@@ -102,7 +105,7 @@ async function main(): Promise<void> {
   const [command, feature, selected] = positionals;
   if (![
     "init", "doctor", "evaluate", "start", "prepare", "run", "approve",
-    "status", "report", "timings", "publish", "product", "autopilot",
+    "status", "report", "timings", "usage", "publish", "product", "autopilot",
   ].includes(command!))
     throw new Error("Unknown command.\n" + usage);
   if (values.base !== undefined && command !== "init")
@@ -311,6 +314,11 @@ async function main(): Promise<void> {
       if (result.status === "halted") process.exitCode = 3;
       return;
     }
+    if (command === "usage") {
+      const report = readUsage(root, { feature, station: values.station, since: values.since });
+      console.log(values.json ? JSON.stringify(report, null, 2) : renderUsage(report));
+      return;
+    }
     if (command === "timings") {
       const report = readTimings(root, feature);
       console.log(values.json ? JSON.stringify(report, null, 2) : renderTimings(report));
@@ -412,6 +420,8 @@ async function main(): Promise<void> {
           resolutions,
           reviewMinutes,
           ...(values["expect-run"] ? { expected: { runId: values["expect-run"] } } : {}),
+          signal: controller.signal,
+          onProgress: (message) => console.error(message),
         }),
         chosen,
       );

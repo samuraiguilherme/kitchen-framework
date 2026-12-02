@@ -5,5 +5,5 @@ export const coreTests = [
   "manual-checks", "metrics", "product-agent", "product-claims", "product-contracts",
   "provider-executable", "provider-progress", "providers",
   "rad-regressions", "readiness", "replay", "test-plan", "test-environment",
-  "timings", "token-budget",
+  "timings", "token-budget", "usage",
 ].map(name => `test/${name}.test.ts`);

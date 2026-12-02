@@ -377,13 +377,34 @@ export function validateReviewOutput(value: unknown): ReviewOutput {
     );
   return output;
 }
+/**
+ * The Claude result envelope. `--output-format json` prints it alone;
+ * `stream-json` prints it as the last `type: "result"` line after the
+ * per-turn events that record tool use.
+ */
+export function claudeEnvelope(stdout: string): Record<string, any> | undefined {
+  try {
+    const whole = JSON.parse(stdout);
+    if (whole && typeof whole === "object" && !Array.isArray(whole)) return whole;
+  } catch { /* stream-json: scan lines below. */ }
+  const lines = stdout.split(/\r?\n/);
+  for (let index = lines.length - 1; index >= 0; index--) {
+    if (!lines[index]!.trim()) continue;
+    try {
+      const event = JSON.parse(lines[index]!);
+      if (event?.type === "result") return event;
+    } catch { /* A partial or plain-text line is not the envelope. */ }
+  }
+  return undefined;
+}
 export function parseProviderOutput(
   provider: ProviderName,
   raw: string,
 ): unknown {
   if (provider === "deepseek") return parseDeepSeekOutput(raw);
-  const result = JSON.parse(raw);
-  if (provider === "codex") return result;
+  if (provider === "codex") return JSON.parse(raw);
+  const result = claudeEnvelope(raw);
+  if (!result) throw new Error("Claude returned no result envelope; inspect local transcript.");
   if (
     result.is_error ||
     result.permission_denials?.length ||
@@ -447,7 +468,8 @@ export function providerInvocation(
           "--settings",
           '{"disableAllHooks":true}',
           "--output-format",
-          "json",
+          "stream-json",
+          "--verbose",
           "--json-schema",
           schema,
           "--permission-mode",
@@ -496,13 +518,9 @@ function processError(provider: ProviderName, result: ProcessResult): string {
       }
     }
   } else {
-    try {
-      const envelope = JSON.parse(result.stdout);
-      if (envelope.is_error)
-        detail = errorMessage(envelope.errors ?? envelope.result);
-    } catch {
-      // Fall back to the captured process output.
-    }
+    const envelope = claudeEnvelope(result.stdout);
+    if (envelope?.is_error)
+      detail = errorMessage(envelope.errors ?? envelope.result);
   }
   return (
     detail ||
@@ -618,12 +636,12 @@ async function invokeProviderAttempt(
   const metrics = progress.metrics();
   metrics.completedAt = new Date().toISOString();
   if (request.config.provider === "claude") {
-    try {
-      const envelope = JSON.parse(result.stdout);
-      if (Number.isFinite(envelope.total_cost_usd) && envelope.total_cost_usd >= 0)
-        metrics.reportedCostUsd = envelope.total_cost_usd;
-      if (envelope.usage) metrics.usage = normalizeProviderUsage(envelope.usage);
-    } catch { /* Partial responses may have no usage or cost. */ }
+    // Partial responses may have no envelope, usage or cost.
+    const envelope = claudeEnvelope(result.stdout);
+    if (Number.isFinite(envelope?.total_cost_usd) && envelope!.total_cost_usd >= 0)
+      metrics.reportedCostUsd = envelope!.total_cost_usd;
+    if (envelope?.usage) metrics.usage = normalizeProviderUsage(envelope.usage);
+    if (Number.isInteger(envelope?.num_turns) && envelope!.num_turns >= 0) metrics.turns = envelope!.num_turns;
   }
   if (result.code !== 0)
     metrics.terminationReason = result.cancelled ? "cancelled" : result.timedOut ? "timed-out" : metrics.terminationReason ?? "failed";

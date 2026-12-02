@@ -133,6 +133,9 @@ interface ApproveOptions {
   reviewMinutes?: number;
   // Compare-and-swap: the candidate the approver judged.
   expected?: { runId: string; fingerprint?: string; verdictId?: string };
+  // For product analysis deferred to approval (product.analysisTiming).
+  signal?: AbortSignal;
+  onProgress?: (message: string) => void;
 }
 interface ValidatedApproval {
   record: StationRecord;
@@ -774,6 +777,11 @@ export class Kitchen {
         );
       }
       const productActive = this.product.active(state);
+      // Rerunning is the human's decision (revise or reject) on the waiting
+      // candidate: with analysisTiming "decision" its deferred verdict is
+      // recorded now, while the candidate is still in the worktree.
+      if (productActive && !revision)
+        await this.deferredProductAnalysis(state, station, pending, "decision", options);
       // A new epoch (changed inputs or new feedback) comes first, so a resume
       // never re-asks questions from inputs that no longer apply.
       if (productActive) this.product.beginRun(state, station, options.feedback);
@@ -947,7 +955,10 @@ export class Kitchen {
           () => this.applyOutput(state, station, output, record),
           options.onProgress,
         );
-        if (productActive && station !== "verify") {
+        // Human- and shadow-mode analysis may wait for a human decision
+        // (product.analysisTiming); see deferredProductAnalysis.
+        const analyzeNow = productActive && this.product.analysisPlan(state, station, record.runId).timing === "run";
+        if (analyzeNow && station !== "verify") {
           const candidate = await this.productCandidate(state, station, record);
           await timed(
             metrics,
@@ -1046,11 +1057,9 @@ export class Kitchen {
           options.onProgress,
         );
         this.storage.save(state);
-        if (productActive)
-          await timed(metrics, "shadow verdict", () => this.product.shadowVerdict(state, station, record, async () => ({
-            candidate: await this.productCandidate(state, station, record),
-            scopePaths: station === "plan" ? record.output?.allowedPaths ?? [] : await this.changedPaths(state, station),
-          }), path.join(runDir, "product"), options), options.onProgress);
+        if (analyzeNow)
+          await timed(metrics, "shadow verdict", () => this.product.shadowVerdict(state, station, record, this.verdictInput(state, station, record),
+            path.join(runDir, "product"), options), options.onProgress);
         return state;
       } catch (error) {
         delete record.authorSession;
@@ -1163,6 +1172,63 @@ export class Kitchen {
       return { outcome: "requested", revisionId };
     });
   }
+  private verdictInput(state: FeatureState, station: Station, record: StationRecord) {
+    return async () => ({
+      candidate: await this.productCandidate(state, station, record),
+      scopePaths: station === "plan" ? record.output?.allowedPaths ?? [] : await this.changedPaths(state, station),
+    });
+  }
+  // Runs the product analysis (and, when sampled, the blind verdict) that
+  // product.analysisTiming deferred from the station run. `trigger` is the
+  // human decision now being made: "approval", "decision" (a rerun that
+  // revises or rejects), or "evaluate" (autopilot wants the verdict now).
+  // The verdict is still recorded before the decision. Its cost is added to
+  // the candidate's own run metrics.
+  private async deferredProductAnalysis(
+    state: FeatureState,
+    station: Station,
+    record: StationRecord | undefined,
+    trigger: "approval" | "decision" | "evaluate",
+    options: Pick<RunOptions, "signal" | "onProgress"> = {},
+  ): Promise<void> {
+    if (!record || record.status !== "awaiting-approval" || station === "publish" || !this.product.active(state)) return;
+    const plan = this.product.analysisPlan(state, station, record.runId);
+    if (plan.timing === "run" || (trigger === "decision" && plan.timing !== "decision")) return;
+    if (trigger === "decision" && !plan.verdict) return;
+    const needsAnalysis = station !== "verify" && !this.product.analyzed(state, station, record.runId);
+    if (!needsAnalysis && (!plan.verdict || this.product.verdictFor(state, station, record.runId))) return;
+    // A changed candidate cannot be approved as judged; approval rejects it
+    // and a rerun replaces it, so analyzing it would only waste tokens.
+    if (record.reviewFingerprint !== (await this.fingerprint(state, station))) return;
+    const runDir = path.join(this.storage.directory(state.feature), "runs", record.runId);
+    const metricsFile = path.join(runDir, "metrics.json");
+    const metrics: RunMetrics = record.metrics ?? (existsSync(metricsFile)
+      ? JSON.parse(readFileSync(metricsFile, "utf8")) as RunMetrics : { ...runMetrics(), station, runId: record.runId });
+    const save = persistMetrics(metrics, runDir);
+    const productOptions = { signal: options.signal, onProgress: options.onProgress, metrics };
+    try {
+      if (needsAnalysis) {
+        options.onProgress?.(`Running the deferred product analysis for the ${station} candidate (${trigger}).`);
+        const candidate = await this.productCandidate(state, station, record);
+        await timed(metrics, `deferred product decisions (${trigger})`,
+          () => this.product.assessCandidate(state, station, record, candidate, path.join(runDir, "product"), productOptions),
+          options.onProgress);
+        // The analysis is part of the fingerprinted product context.
+        record.reviewFingerprint = await this.fingerprint(state, station);
+        record.metrics = metrics;
+        this.storage.save(state);
+      }
+      if (plan.verdict && trigger !== "evaluate")
+        await timed(metrics, `deferred shadow verdict (${trigger})`,
+          () => this.product.shadowVerdict(state, station, record, this.verdictInput(state, station, record),
+            path.join(runDir, "product"), productOptions),
+          options.onProgress);
+    } finally {
+      save();
+      record.metrics = metrics;
+      this.storage.save(state);
+    }
+  }
   // Records a verdict for the current awaiting-approval candidate if none
   // exists (retrying a skipped one). Used by autopilot.
   async evaluateCandidate(feature: string, station: Station, options: Pick<RunOptions, "signal" | "onProgress"> = {}): Promise<FeatureState> {
@@ -1170,6 +1236,8 @@ export class Kitchen {
       const state = await this.status(feature);
       const record = state.stations[station];
       if (!this.product.active(state) || record?.status !== "awaiting-approval") return state;
+      // The verdict snapshot includes the candidate's assessment.
+      await this.deferredProductAnalysis(state, station, record, "evaluate", options);
       const runDir = path.join(this.storage.directory(feature), "runs", record.runId, "product");
       await this.product.shadowVerdict(state, station, record, async () => ({
         candidate: station === "publish"
@@ -1656,6 +1724,9 @@ export class Kitchen {
     return this.locked(feature, async () => {
       const state = await this.status(feature);
       if (!this.product.active(state)) return this.approveLocked(state, feature, station, options);
+      // Model calls happen before the store lock so other features are not
+      // blocked while the deferred analysis runs.
+      await this.deferredProductAnalysis(state, station, state.stations[station], "approval", options);
       // Feature lock, then store lock: no other feature can change the
       // shared decisions between the view check and the approval.
       return this.product.store().withLock(() => this.approveLocked(state, feature, station, options));

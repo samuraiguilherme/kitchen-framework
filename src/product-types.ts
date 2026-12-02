@@ -13,6 +13,20 @@ export interface ProductConfig {
   // Autonomous revisions per station before autopilot halts for a human.
   maxRevisions?: number;
   storeLockTimeoutMs?: number;
+  // When candidate analysis (extraction, assessment) and the blind verdict
+  // run on human- and shadow-mode stations. Product-mode stations always use
+  // "run", because their verdict gates approval.
+  //  - "run": with the station, before the human sees the candidate.
+  //  - "decision" (default): when a human approves the candidate or reruns
+  //    the station (revise or reject); every decided candidate still gets a
+  //    verdict.
+  //  - "approval": only when the candidate is approved; reruns
+  //    never pay for it, but shadow agreement then covers approvals only.
+  analysisTiming?: "run" | "decision" | "approval";
+  // Fraction of shadow-mode candidates that get a blind verdict, chosen
+  // deterministically from the run ID before any human outcome is known.
+  // Unsampled candidates are analyzed at approval only. Default 1.
+  shadowSampleRate?: number;
 }
 
 // ---------------------------------------------------------------------------

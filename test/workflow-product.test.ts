@@ -69,6 +69,9 @@ interface Options {
   support?: (request: Request) => unknown;
   acceptance?: (request: Request) => unknown;
   stations?: Parameters<typeof fixture>[1];
+  // Defaults to "run" so these tests observe analysis with the station.
+  analysisTiming?: "run" | "decision" | "approval";
+  shadowSampleRate?: number;
 }
 
 function productFixture(options: Options = {}) {
@@ -81,7 +84,10 @@ function productFixture(options: Options = {}) {
   }
   const configFile = path.join(setup.root, "kitchen.config.json");
   const config = JSON.parse(readFileSync(configFile, "utf8"));
-  if (options.enabled !== false) config.product = { enabled: true, maxQuestionRounds: 2 };
+  if (options.enabled !== false) config.product = {
+    enabled: true, maxQuestionRounds: 2, analysisTiming: options.analysisTiming ?? "run",
+    ...(options.shadowSampleRate === undefined ? {} : { shadowSampleRate: options.shadowSampleRate }),
+  };
   writeFileSync(configFile, JSON.stringify(config));
   const calls: Request[] = [];
   const authorCalls: Record<string, number> = {};
@@ -527,5 +533,108 @@ describe("blind shadow verdicts", () => {
     expect(dataset.cases[0].candidate[0].content).toContain("# Answer");
     const { readDataset } = await import("../src/evaluate-product.ts");
     expect(readDataset(file, "product-acceptance").cases).toHaveLength(1);
+  });
+});
+
+describe("deferred product analysis (product.analysisTiming)", () => {
+  const productCalls = (calls: Request[]) =>
+    calls.filter((call) => call.kind === "product-extract" || call.kind === "product-assess" || call.kind === "product-acceptance").length;
+  const ofType = (events: () => Array<Record<string, unknown>>, type: string) => events().filter((event) => event.type === type);
+  const outcomes = (events: () => Array<Record<string, unknown>>) =>
+    ofType(events, "outcome").map((event) => `${event.station}:${event.outcome}`);
+
+  it("defaults to decision timing for verdicts and approval timing for analysis without one", async () => {
+    const { kitchen, root } = productFixture();
+    const configFile = path.join(root, "kitchen.config.json");
+    const config = JSON.parse(readFileSync(configFile, "utf8"));
+    delete config.product.analysisTiming;
+    writeFileSync(configFile, JSON.stringify(config));
+    const state = await kitchen.start("answer", { request: "Return 42." });
+    expect(kitchen.product.analysisPlan(state, "intent", "run-1")).toEqual({ timing: "decision", verdict: true });
+    expect(kitchen.product.analysisPlan(state, "plan", "run-1")).toEqual({ timing: "approval", verdict: false });
+  });
+
+  it("approval timing skips the analysis at run time and records the blind verdict at approval", async () => {
+    const { kitchen, calls, events, root } = productFixture({ analysisTiming: "approval" });
+    await kitchen.start("answer", { request: "Return 42." });
+    const run = await kitchen.run("answer", "intent");
+    const record = run.stations.intent!;
+    expect(record.status).toBe("awaiting-approval");
+    expect(productCalls(calls)).toBe(0);
+    expect(ofType(events, "assessment")).toEqual([]);
+    expect(ofType(events, "verdict")).toEqual([]);
+
+    const approved = await kitchen.approve("answer", "intent", { actor: "chef" });
+    expect(approved.stations.intent?.status).toBe("approved");
+    expect(productCalls(calls)).toBeGreaterThan(0);
+    expect(ofType(events, "assessment")).toHaveLength(1);
+    const [verdict] = ofType(events, "verdict");
+    expect(verdict).toMatchObject({ station: "intent", mode: "shadow", runId: record.runId });
+    // Judged before the approval was recorded, against the analyzed candidate.
+    expect(outcomes(events)).toEqual(["intent:approved"]);
+    expect(verdict!.candidateFingerprint).toBe(approved.stations.intent!.approval!.fingerprint);
+    // The deferred cost is accounted to the candidate's own run.
+    const metrics = JSON.parse(readFileSync(path.join(root, ".kitchen/features/answer/runs", record.runId, "metrics.json"), "utf8"));
+    expect(metrics.phases.map((phase: { phase: string }) => phase.phase)).toEqual(expect.arrayContaining([
+      "deferred product decisions (approval)", "deferred shadow verdict (approval)",
+    ]));
+  });
+
+  it("approval timing never judges a candidate that is rerun instead", async () => {
+    const { kitchen, calls, events } = productFixture({ analysisTiming: "approval" });
+    await kitchen.start("answer", { request: "Return 42." });
+    await kitchen.run("answer", "intent");
+    await kitchen.run("answer", "intent", { feedback: "Mention callers." });
+    await kitchen.run("answer", "intent");
+    expect(productCalls(calls)).toBe(0);
+    expect(ofType(events, "verdict")).toEqual([]);
+    expect(outcomes(events)).toEqual([]);
+  });
+
+  it("decision timing judges each candidate when a human revises, rejects or approves it", async () => {
+    const { kitchen, events } = productFixture({ analysisTiming: "decision" });
+    await kitchen.start("answer", { request: "Return 42." });
+    await kitchen.run("answer", "intent");
+    expect(ofType(events, "verdict")).toEqual([]);
+    await kitchen.run("answer", "intent", { feedback: "Mention callers." });
+    await kitchen.run("answer", "intent");
+    await kitchen.approve("answer", "intent", { actor: "chef" });
+    expect(ofType(events, "verdict")).toHaveLength(3);
+    expect(outcomes(events)).toEqual(["intent:revised", "intent:rejected", "intent:approved"]);
+  });
+
+  it("unsampled shadow candidates get no verdict, only the analysis at approval", async () => {
+    const { kitchen, calls, events } = productFixture({ analysisTiming: "decision", shadowSampleRate: 0 });
+    await kitchen.start("answer", { request: "Return 42." });
+    await kitchen.run("answer", "intent");
+    await kitchen.run("answer", "intent", { feedback: "Mention callers." });
+    expect(productCalls(calls)).toBe(0);
+    await kitchen.approve("answer", "intent", { actor: "chef" });
+    expect(ofType(events, "assessment")).toHaveLength(1);
+    expect(ofType(events, "verdict")).toEqual([]);
+    expect(calls.some((call) => call.kind === "product-acceptance")).toBe(false);
+  });
+
+  it("a changed candidate is not analyzed; approval still rejects it", async () => {
+    const { kitchen, calls } = productFixture({ analysisTiming: "approval" });
+    await kitchen.start("answer", { request: "Return 42." });
+    const state = await kitchen.run("answer", "intent");
+    const document = path.join(state.worktree, "docs/features/answer/intent.md");
+    writeFileSync(document, readFileSync(document, "utf8") + "\nEdited after validation.\n");
+    await expect(kitchen.approve("answer", "intent", { actor: "chef" })).rejects.toThrow(/not awaiting approval/);
+    expect(productCalls(calls)).toBe(0);
+  });
+});
+
+describe("shadow sampling", () => {
+  it("is deterministic per run and close to the configured rate", async () => {
+    const { sampledForShadow } = await import("../src/product-runtime.ts");
+    const ids = Array.from({ length: 2000 }, (_, index) => `run-${index}`);
+    expect(ids.map((id) => sampledForShadow(id, 0.25))).toEqual(ids.map((id) => sampledForShadow(id, 0.25)));
+    const rate = ids.filter((id) => sampledForShadow(id, 0.25)).length / ids.length;
+    expect(rate).toBeGreaterThan(0.2);
+    expect(rate).toBeLessThan(0.3);
+    expect(sampledForShadow("x", 1)).toBe(true);
+    expect(sampledForShadow("x", 0)).toBe(false);
   });
 });

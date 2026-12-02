@@ -112,7 +112,25 @@ export function providerProgress(request: ProviderRequest, probe = false) {
     if (event.type === "turn.failed" || event.type === "error") metrics.terminationReason = "failed";
     checkpoint();
     if (request.config.provider === "claude") {
-      metrics.terminationReason = event.is_error ? "failed" : event.stop_reason ?? "completed";
+      // stream-json: assistant turns carry tool_use blocks, user turns the
+      // matching tool_result blocks; the final result line ends the call.
+      const content = Array.isArray(event.message?.content) ? event.message.content : [];
+      if (event.type === "assistant")
+        for (const block of content) {
+          // StructuredOutput is how the CLI returns the schema answer, not exploration.
+          if (block?.type !== "tool_use" || typeof block.id !== "string" || block.name === "StructuredOutput") continue;
+          metrics.firstToolMs ??= elapsedMs;
+          tools.add(block.id);
+          metrics.toolCount = tools.size;
+          span("tool", block.id, elapsedMs, false, block.name);
+          report(`tool started: ${block.name}`);
+        }
+      else if (event.type === "user")
+        for (const block of content)
+          if (block?.type === "tool_result" && typeof block.tool_use_id === "string")
+            span("tool", block.tool_use_id, elapsedMs, true);
+      if (event.type === "result" || event.type === undefined)
+        metrics.terminationReason = event.is_error ? "failed" : event.stop_reason ?? "completed";
       return;
     }
     if (request.config.provider === "deepseek") {

@@ -7,7 +7,7 @@ import type {
   TokenStep,
 } from "./types.ts";
 
-export const tokenPromptVersion = 4;
+export const tokenPromptVersion = 5;
 export const compactContext = (role: RoleConfig): boolean => {
   if (role.compactContext !== undefined) return role.compactContext;
   if (role.provider === "claude") return true;

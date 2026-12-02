@@ -1,0 +1,116 @@
+# Plan station token optimization
+
+Goal: cut the plan station to **20% of today's usage**, which is about $1.00 per run at API-equivalent prices (today: $4.91). Today one plan run uses about 38% of a 5-hour subscription window. At 20% of today's cost, one run would use about 7–8% of the window.
+
+Assumption: subscription usage tracks the API-equivalent cost that the Claude CLI reports (`total_cost_usd`). That is the only per-call usage signal in the logs. The logged costs match Opus 5.5 list prices exactly: $4/M input, $8/M 1-hour cache write, $0.20/M cache read, $20/M output.
+
+## What the rad logs show
+
+Source: `rad/.kitchen/features/ui-enhancement/runs/*/metrics.json`. There were 7 plan runs from Nov 30 to Dec 2, all on `claude-opus-5-5`. Each run cost $4.9–5.6. Together the plan station was 56% of all provider spend in that period.
+
+Today's run (`725cf0bb`, $4.91):
+
+| Call | Cost | Share | Cache write | Cache read | Output | Turns |
+|---|---|---|---|---|---|---|
+| review | $1.58 | 32% | 120k | 1,760k | 13.4k | **32** |
+| author | $1.04 | 21% | 87k | 397k | 13.4k | 11 |
+| product-assess-decisions | $0.92 | 19% | 46k | 0 | **27.6k** | 2 |
+| product-acceptance-verdict (shadow) | $0.58 | 12% | 65k | 0 | 3.2k | 2 |
+| product-extract pass-1 + completeness ×2 | $0.64 | 13% | 52k | 5k | 11k | 2 each |
+| product support/compliance batches | $0.15 | 3% | 16k | 0 | 1k | 2 each |
+
+Where the money goes: **cache writes 63%**, output 28%, cache reads 9%.
+
+### Root causes
+
+1. **Shadow-only product work runs on every plan run (47%, $2.28).** Every verdict on the plan station has `mode: "shadow"`. The pinned policy sets plan to shadow, and no product-answer evaluation is stored. So extraction, assessment and the acceptance verdict gate nothing: they are collected for agreement measurement and add only non-blocking findings. They ran on all 7 runs ($14.17 in total), and no plan candidate has been approved yet. The `productAnalysisCache` is keyed on the whole candidate, so every rerun misses (hits 0, misses 1).
+2. **The review explores for 32 turns.** It has `Read,Glob,Grep` tools, and each turn re-reads the growing context: 1.76M cache-read tokens, and 120k tokens of written context by the end. The metrics report `toolCount: 0` because the call uses `--output-format json`, which only returns the final result. So the exploration is invisible in kitchen's own metrics.
+3. **The prompt carries about 20k tokens of material that has nothing to do with the plan** (author prompt: 180 KB):
+   - `LOCAL RUN STATE` is 64 KB. Almost all of it is reviewer `findings` from stations that are already approved: spec 47 KB, intent 12 KB. Compact mode keeps `findings` for every relevant station.
+   - The Human/model conversation (17 KB) is the intent/spec Q&A. It is already recorded in `spec.md` ("Human decisions recorded at spec") and in `APPLICABLE PRODUCT DECISIONS` (5 KB).
+   - `AGENTS.md` and `CLAUDE.md` have identical content and are both included (1.2 KB each).
+4. **The author and the reviewer share no cache.** Their prompts differ from the first line ("You are the author…" vs "You are the review…"), so each call writes its own ~45k-token copy of the same documents. The 5-minute product phase between them would also outlast a 5-minute cache.
+5. **The product calls use Opus for mechanical work.** Extraction, completeness, support and compliance are span-listing and classification tasks. The assessment produces 27.6k output tokens, of which only 8.4k are thinking. The rest is verbose JSON.
+
+## Plan
+
+The steps are ordered by savings per unit of risk. Estimates are against today's $4.91 run.
+
+### Step 0: Make the cost visible (no savings, needed to verify the rest) — implemented
+
+- `src/providers.ts`: copy `num_turns` from the Claude result envelope into the provider metrics. Also switch Claude to `--output-format stream-json --verbose`, so `toolCount` and `spans` are real. Parse the final `result` event the same way as today.
+- Add a `kitchen usage [feature]` report: per station and per call, show cost, cache-write/read/output tokens and turns, summed from `metrics.json`. The aggregation script used for this analysis is the template.
+
+### Step 1: Defer shadow product work to approval time (−$2.28 per run, −46%) — implemented
+
+- `src/kitchen.ts` (the "product decisions" phase and the `shadowVerdict` call after the review) and `src/product-runtime.ts`: when `approvalMode(state, station) === "shadow"`, skip extraction, assessment and the verdict at run time. Run them in `kitchen approve`, **before** the human decision is recorded. The verdict stays blind: it is computed before the decision is recorded, only if the candidate's fingerprint is unchanged, and is still keyed by `runId`. Candidates that are rerun and never approved cost nothing.
+- New config: `product.analysisTiming: "approval" | "decision" | "run"`, default `"decision"` (changed from the planned `"approval"`, see below), and `product.shadowSampleRate` (0 to 1, default 1).
+- Correction found during implementation: agreement data is **not** unchanged under `"approval"`. `product-agreement.ts` counts revised and rejected candidates too, and with approval timing those get no verdict, so measured agreement is biased toward approvals. Two unbiased options exist:
+  - `"decision"`: analyze when the candidate is decided, either by `kitchen approve` or by rerunning the station. Every decided candidate gets a verdict. It saves only on candidates that are never acted on.
+  - `shadowSampleRate`: a blind verdict for a fraction of shadow runs, chosen from a hash of the run ID before any outcome exists. Unsampled candidates are analyzed at approval, without a verdict.
+- Decision (2026-12-02): the default is `"decision"`, to keep shadow agreement unbiased. Cost consequence: plan is a shadow station, so each rerun of a plan candidate still pays for its analysis and verdict, and the −$2.28 estimate above no longer holds by default. What remains by default is the per-decision cache, which reassesses only changed decisions, and free abandoned candidates. To get the full Step 1 saving without bias, set `shadowSampleRate` (for example 0.25 → about −$1.7 per run, at a quarter of the agreement sample).
+- Product mode (eligible stations) is unchanged: the verdict gates approval there, so it must still run with the station.
+- Per-decision assessment cache: key each assessment by `hash(decision statement + span text + authority id)` instead of the whole candidate. A revised plan then reassesses only the decisions that changed.
+  - As built: the key covers the decision's topic, subject, statement, path and text (no line numbers), the shared prompt context, the roles, and the rubric versions. Escalations are not cached.
+- The deferred cost is added to the candidate's own run `metrics.json` under the phases `deferred product decisions (<trigger>)` and `deferred shadow verdict (<trigger>)`, so `kitchen usage` still attributes it to the plan.
+- Trade-off: the non-blocking product findings (for example "Completeness check still finds omitted decisions") now appear at approval time instead of in the run output.
+
+### Step 2: Prompt diet (−$0.49 per run, −10%) — implemented
+
+- `src/context.ts`, in compact mode:
+  - For approved stations whose document is already included, emit only `status`, not `summary` or `findings`.
+  - Keep findings only for the current station (revision context) and for blocking findings that are still unresolved.
+- `src/prompts.ts`:
+  - From plan onward, drop conversation entries that belong to approved stations: their answers are already in the accepted documents and in `APPLICABLE PRODUCT DECISIONS`.
+  - Keep conversation for the current station and any operator turns that are not reflected in a document.
+- `instructions()`: deduplicate instruction files by content hash. Emit `FILE CLAUDE.md (same as AGENTS.md)` instead of the full text a second time.
+- Bump `tokenPromptVersion`, and extend `test/context.test.ts` with the size guard.
+- Expected effect: about 20k fewer tokens per call. That is one fewer write per call, plus 11 (author) and 32 (review) fewer re-reads.
+- Measured on rad's plan prompt: the author prompt went from 179,692 to 124,408 bytes (−31%). Most of the remaining 35.7 KB of run state is the plan's own 53 advisory product findings. They come from earlier run-time analysis and stop accumulating once analysis is deferred.
+- As built, the run state of an approved station whose documents are in the context is reduced to its status. Its findings are dropped, including any findings that were disputed at approval.
+
+### Step 3: Bound the review's exploration (−$0.6 to −0.9 per run, −13% to −18%)
+
+- The runner precomputes a `PLAN PATH CHECK` and adds it to the review context. For each `allowedPath` it records whether the file exists, whether the parent directory exists, and whether it is new. This is most of what the reviewer currently uses Glob/Read for.
+- Review boundary line, in `prompts.ts` under the `reviewer:` rule: "REPOSITORY EVIDENCE and PLAN PATH CHECK are runner-verified; use tools only for claims they do not cover; issue independent reads in parallel in one turn; target at most 6 tool rounds."
+- Add `--max-budget-usd` per role as a backstop: about 2× the target, review $1.20 and author $1.20. Make it configurable at `providers.*.maxBudgetUsd`. This CLI version has no `--max-turns` flag.
+- Target: 32 turns → 6–8, and the final context from 120k to about 60k tokens. The review lands near $0.70.
+
+### Step 4: Close the last gap to 20% (−$0.3 to −0.5 per run)
+
+Choose one of these after Steps 1–3 have been measured:
+
+- **4a. Shared prefix, both roles on Opus (no change in quality).** Reorder `stationPrompt` so the shared, role-independent block comes first: rubric, template, documents, context, evidence. The role line, the role-specific boundaries and the revision request go last. With Step 1 the review starts seconds after the author, so its first turn reads about 35k tokens from the author's cache instead of writing them. That saves about $0.27 on the review. Prefer this one first.
+- **4b. Review on Sonnet 5.5** (`stations.plan.review.model = "claude-sonnet-5-5"`, which costs half as much as Opus). Validate it with `scripts/qualify-stations.ts` against the existing plan fixtures before adopting it. This cancels 4a: caches belong to one model.
+- **Author exploration guidance:** use the same "evidence first, parallel reads, at most 6 tool rounds" line as Step 3. 11 turns → about 6.
+
+### Step 5: Make approval-time product work cheaper (no effect on run cost)
+
+- Per-kind product models in `src/config.ts` and `productAuthorRole`/`productVerifierRole`: run extract, completeness, support and compliance on `claude-haiku-5-5`, and assess and verdict on `claude-sonnet-5-5`. Adopt this only after `kitchen evaluate product --live` shows no loss of agreement.
+- Assessment output: the evidence-table format still produces about 19k non-thinking output tokens. Drop the restated `statement`/`subject` fields that the runner already has by `ref`, and cap reasoning per claim.
+- Expected: about $0.80 once per approved candidate, instead of $2.28 on every run.
+
+### Optional: guard against no-op reruns
+
+There were 7 full plan runs in 3 days, each with `Human revision request: none`. If the inputs are unchanged since the last candidate (accepted documents, decisions, feedback, base commit), `kitchen run plan` should say so and require `--force`.
+
+## Projection (per plan run, API-equivalent)
+
+| Call | Today | After Steps 1–2 | After Step 3 | After Step 4 |
+|---|---|---|---|---|
+| Author | $1.04 | $0.84 | $0.84 | ~$0.63 |
+| Review | $1.58 | $1.29 | ~$0.70 | ~$0.36–0.44 |
+| Product analysis + shadow verdict | $2.28 | $0 (deferred) | $0 | $0 |
+| **Total** | **$4.91** | **$2.13 (43%)** | **~$1.54 (31%)** | **~$0.99–1.07 (20–22%)** |
+| Share of a 5-hour window | ~38% | ~16% | ~12% | ~8% |
+
+If the goal is read as "the plan station at or under 20% of a 5-hour window", Steps 1–2 alone reach it.
+
+## Verification
+
+1. After each step, rerun the plan on `ui-enhancement` and compare per-call cost, tokens and turns with `kitchen usage` (Step 0).
+2. Quality gates:
+   - `scripts/qualify-stations.ts` still passes for plan.
+   - Review findings on the same candidate stay comparable: the same blocking findings, and no lost path or AC-coverage issues.
+   - For Step 5: product agreement from `kitchen evaluate product` does not drop.
+3. Done when a plan run costs ≤ $1.00 with no lost blocking review findings.

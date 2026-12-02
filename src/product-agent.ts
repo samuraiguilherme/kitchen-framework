@@ -666,12 +666,55 @@ function expandCompactAssessmentOutput(value: unknown): Map<string, ExpandedAsse
   return byRef;
 }
 
-export async function assessDecisions(context: ProductContext, decisions: ExtractedDecision[]): Promise<AssessmentOutcome[]> {
+// Reuses assessments of unchanged decisions across candidate revisions. The
+// key covers everything an assessment can depend on except where the decision
+// sits: evidence quotes the authority and approved documents, never the
+// candidate, so a decision that only moved keeps its assessment.
+export interface AssessmentCache {
+  get(key: string): AssessmentOutcome | undefined;
+  put(key: string, outcome: AssessmentOutcome): void;
+}
+export function decisionAssessmentKey(context: ProductContext, decision: ExtractedDecision, shared = sharedPromptContext(context)): string {
+  return hash(JSON.stringify({
+    version: 1,
+    productAgentVersion,
+    verifierVersion,
+    station: context.station,
+    decision: {
+      topic: decision.topic, subject: decision.subject, statement: decision.statement,
+      path: decision.location.path, text: decision.location.text,
+    },
+    shared,
+    authorRole: productAuthorRole(context.config, context.station),
+    verifierRole: productVerifierRole(context.config, context.station),
+    rubrics: ["product-assess", "product-support", "product-compliance"].map((name) => [name, rubricText(name)]),
+  }));
+}
+
+export async function assessDecisions(context: ProductContext, decisions: ExtractedDecision[], cache?: AssessmentCache): Promise<AssessmentOutcome[]> {
   if (!decisions.length) return [];
+  const shared = sharedPromptContext(context);
+  const keys = new Map(decisions.map((decision) => [decision, decisionAssessmentKey(context, decision, shared)]));
+  // A cached outcome takes the current decision (ref and line range).
+  const reused = new Map(decisions.flatMap((decision) => {
+    const cached = cache?.get(keys.get(decision)!);
+    return cached ? [[decision, { ...cached, decision }] as const] : [];
+  }));
+  const fresh = decisions.filter((decision) => !reused.has(decision));
+  if (reused.size) context.onProgress?.(`Reusing ${reused.size} unchanged product decision assessment(s); assessing ${fresh.length}.`);
+  const assessed = fresh.length ? await assessFresh(context, fresh, shared) : [];
+  for (const outcome of assessed)
+    // Escalations may come from a transient verifier failure: never reuse them.
+    if (outcome.assessment && outcome.outcome !== "escalate") cache?.put(keys.get(outcome.decision)!, outcome);
+  const byDecision = new Map(assessed.map((outcome) => [outcome.decision, outcome]));
+  return decisions.map((decision) => reused.get(decision) ?? byDecision.get(decision)!);
+}
+
+async function assessFresh(context: ProductContext, decisions: ExtractedDecision[], shared: string): Promise<AssessmentOutcome[]> {
   const output = await request(context, "product-assess", "decisions", [
     rubricText("product-assess"),
     boundaries,
-    sharedPromptContext(context),
+    shared,
     `CANDIDATE DECISIONS (return exactly one assessment for each ref):\n${JSON.stringify(decisions, null, 2)}`,
     "For claims, return quoteRefs into the shared evidence array. Emit each exact source quote once in evidence, even when several claims cite it. Keep direct claims concise; include reasoning only for inferred claims. Do not emit full quote objects inside claims.",
   ].join("\n\n"), false) as CompactAssessmentOutput;
