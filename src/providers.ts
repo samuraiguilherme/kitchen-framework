@@ -405,6 +405,10 @@ export function parseProviderOutput(
   if (provider === "codex") return JSON.parse(raw);
   const result = claudeEnvelope(raw);
   if (!result) throw new Error("Claude returned no result envelope; inspect local transcript.");
+  if (typeof result.subtype === "string" && result.subtype.includes("budget"))
+    throw new Error(
+      `Claude stopped at the configured maxBudgetUsd before answering (${result.subtype}, $${result.total_cost_usd ?? "?"} spent). Raise or remove maxBudgetUsd for this role.`,
+    );
   if (
     result.is_error ||
     result.permission_denials?.length ||
@@ -556,6 +560,8 @@ async function invokeProviderAttempt(
       request.config.executable,
       request.config.windowsSandbox,
     );
+  if (request.config.provider === "claude" && request.config.maxBudgetUsd !== undefined)
+    invocation.args.push("--max-budget-usd", String(request.config.maxBudgetUsd));
   if ((probe || request.isolated) && request.config.provider === "codex")
     invocation.args.push("--skip-git-repo-check");
   if (request.config.provider === "codex" && request.codexReasoningEffort)

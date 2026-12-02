@@ -63,7 +63,7 @@ import {
   authorSchemaForStation,
 } from "./providers.ts";
 import { instructions, rubric, stationPrompt } from "./prompts.ts";
-import { buildContext, publishReviewContext, targetPaths } from "./context.ts";
+import { buildContext, planPathCheck, publishReviewContext, targetPaths } from "./context.ts";
 import { discoveryPolicy, preparePlanContext } from "./discovery.ts";
 import { runSpecialists, specialistPolicyVersion } from "./specialists.ts";
 import { runFileProposals } from "./file-proposals.ts";
@@ -510,6 +510,9 @@ export class Kitchen {
       state.discovery.policyFingerprint === discoveryPolicy(config)
     )
       context += `\n\nDISCOVERY (read-only findings; acceptance still belongs to this station):\n${JSON.stringify(state.discovery.results)}`;
+    const candidatePaths = state.stations.plan?.output?.allowedPaths ?? [];
+    if (station === "plan" && role === "review" && options.contextOverride === undefined && candidatePaths.length)
+      context += `\n\n${planPathCheck(state.worktree, candidatePaths)}`;
     const specialistsEnabled = role === "author" && isSpecialistStation(station) &&
       config.stations[station]?.specialistsEnabled === true;
     let specialistContext = "";

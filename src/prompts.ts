@@ -146,6 +146,12 @@ ${revision}
         selected.push(
           "- spec: Surface all foreseeable material product and behavior decisions in one focused question batch. Scan the full candidate and accepted intent for dependencies; when one decision depends on another, include conditional options in the same batch. Do not defer a foreseeable question to a follow-up author pass, invent a default, or re-ask decisions already recorded in the conversation. Human answers already recorded are authoritative.",
         );
+      // Every tool round re-reads the whole growing context, so exploration
+      // dominates the cost of a document station.
+      if (["spec", "plan", "test-plan"].includes(station))
+        selected.push(
+          `- exploration: runner-verified sections in Context (REPOSITORY EVIDENCE${station === "plan" && role === "review" ? ", PLAN PATH CHECK" : ""}, DISCOVERY, DIFF when present) are facts; use tools only for claims they do not cover. Issue independent Read/Glob/Grep calls together in one turn, and aim for at most 6 tool rounds.`,
+        );
       return `Station boundaries:\n${selected.join("\n")}\n`;
     },
   );

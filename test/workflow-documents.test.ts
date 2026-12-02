@@ -59,6 +59,17 @@ it("normalizes generated check IDs in the document, manifest, review and executi
     });
   });
 
+it("gives only the plan review a runner-verified check of the candidate's paths", async () => {
+    const setup = fixture(0, { plan: { reviewEnabled: true } });
+    const kitchen = new Kitchen({ root: setup.root, github: setup.gateway, provider: setup.provider });
+    await acceptDocs(kitchen);
+    const prompt = (role: string) => setup.calls.find((call) => call.station === "plan" && call.role === role)!.prompt;
+    expect(prompt("review")).toContain("PLAN PATH CHECK");
+    expect(prompt("review")).toContain('{"path":"src/answer.ts","status":"exists","lines":');
+    expect(prompt("review")).toContain("REPOSITORY EVIDENCE, PLAN PATH CHECK, DISCOVERY");
+    expect(prompt("author")).not.toContain("PLAN PATH CHECK");
+  });
+
 it("rejects intent questions bundled with a draft or implementation proposal before applying changes", async () => {
     const setup = fixture(0, { intent: { reviewEnabled: true } });
     let questioned = false;

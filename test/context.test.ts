@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { buildContext, publishReviewContext, targetPaths } from "../src/context.ts";
+import { buildContext, planPathCheck, publishReviewContext, targetPaths } from "../src/context.ts";
 import { stationPrompt } from "../src/prompts.ts";
 import type {
   AuthorOutput,
@@ -156,6 +156,32 @@ describe("station-specific context", () => {
     expect(await buildContext(state, "plan", root, false)).toContain("APPROVED_SPEC_FINDING");
   });
 
+  it("checks plan paths against the worktree without reading outside it", () => {
+    const { root, write } = fixture();
+    write("apps/demo-web/src/sort.ts", "one\ntwo\nthree\n");
+    const text = planPathCheck(root, [
+      "apps/demo-web/src/sort.ts", "apps/demo-web/src/new.ts", "apps/demo-web/src/deep/er/new.ts",
+      "apps/demo-web/src", "../outside.ts",
+    ]);
+    expect(text.split("\n")[0]).toContain("PLAN PATH CHECK");
+    expect(JSON.parse(text.split("\n")[1]!)).toEqual([
+      { path: "apps/demo-web/src/sort.ts", status: "exists", lines: 4 },
+      { path: "apps/demo-web/src/new.ts", status: "new", parent: "exists" },
+      { path: "apps/demo-web/src/deep/er/new.ts", status: "new", parent: "missing", nearestExistingAncestor: "apps/demo-web/src" },
+      { path: "apps/demo-web/src", status: "directory" },
+      { path: "../outside.ts", status: "invalid" },
+    ]);
+  });
+  it("asks document stations to start from runner evidence and batch exploration", () => {
+    const { state } = fixture();
+    const rule = /- exploration: [^\n]*at most 6 tool rounds/;
+    expect(stationPrompt(state, "plan", "review", "", "", true, true)).toMatch(/PLAN PATH CHECK, DISCOVERY[^\n]*at most 6 tool rounds/);
+    expect(stationPrompt(state, "plan", "author", "", "", true, true)).toMatch(rule);
+    expect(stationPrompt(state, "plan", "author", "", "", true, true)).not.toContain("PLAN PATH CHECK");
+    expect(stationPrompt(state, "test-plan", "review", "", "", true, true)).toMatch(rule);
+    expect(stationPrompt(state, "intent", "author", "", "", true, true)).not.toMatch(rule);
+    expect(stationPrompt(state, "implementation", "author", "", "", true, true)).not.toMatch(rule);
+  });
   it("sends identical instruction files once", async () => {
     const { root, state, write } = fixture();
     write("CLAUDE.md", "ROOT_REQUIRED_INSTRUCTION");

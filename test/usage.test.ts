@@ -30,6 +30,8 @@ describe("Claude stream-json evidence", () => {
     expect(parseProviderOutput("claude", JSON.stringify({ structured_output: { answer: "legacy" }, is_error: false }))).toEqual({ answer: "legacy" });
     expect(claudeEnvelope("not json\n")).toBeUndefined();
     expect(() => parseProviderOutput("claude", "partial")).toThrow(/no result envelope/);
+    const capped = JSON.stringify({ type: "result", subtype: "error_max_budget_usd", is_error: true, total_cost_usd: 1.21 });
+    expect(() => parseProviderOutput("claude", capped)).toThrow("maxBudgetUsd before answering (error_max_budget_usd, $1.21 spent)");
   });
 
   it("counts exploration tools, not the structured answer, and records the termination", () => {

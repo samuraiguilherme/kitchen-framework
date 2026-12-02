@@ -182,6 +182,9 @@ export interface RoleConfig {
   executable?: string;
   windowsSandbox?: "elevated" | "unelevated";
   compactContext?: boolean;
+  // Claude only: per-call spending cap passed as --max-budget-usd. A call that
+  // reaches it fails without an answer, so set it well above a normal call.
+  maxBudgetUsd?: number;
   dsh?: DeepSeekOptions;
   sessionReuse?: "never" | "after-input";
 }

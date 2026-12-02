@@ -145,6 +145,9 @@ export function loadConfig(
         (typeof value.executable !== "string" || !value.executable.trim())) ||
       (value.compactContext !== undefined && typeof value.compactContext !== "boolean") ||
       (value.dsh !== undefined && value.provider !== "deepseek") ||
+      (value.maxBudgetUsd !== undefined &&
+        (value.provider !== "claude" || typeof value.maxBudgetUsd !== "number" ||
+          !Number.isFinite(value.maxBudgetUsd) || value.maxBudgetUsd <= 0)) ||
       (value.sessionReuse !== undefined &&
         (!["never", "after-input"].includes(value.sessionReuse) ||
           (value.sessionReuse === "after-input" && value.provider !== "deepseek"))) ||

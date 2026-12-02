@@ -69,20 +69,26 @@ The steps are ordered by savings per unit of risk. Estimates are against today's
 - Measured on rad's plan prompt: the author prompt went from 179,692 to 124,408 bytes (−31%). Most of the remaining 35.7 KB of run state is the plan's own 53 advisory product findings. They come from earlier run-time analysis and stop accumulating once analysis is deferred.
 - As built, the run state of an approved station whose documents are in the context is reduced to its status. Its findings are dropped, including any findings that were disputed at approval.
 
-### Step 3: Bound the review's exploration (−$0.6 to −0.9 per run, −13% to −18%)
+### Step 3: Bound the review's exploration (−$0.6 to −0.9 per run, −13% to −18%) — implemented
 
 - The runner precomputes a `PLAN PATH CHECK` and adds it to the review context. For each `allowedPath` it records whether the file exists, whether the parent directory exists, and whether it is new. This is most of what the reviewer currently uses Glob/Read for.
 - Review boundary line, in `prompts.ts` under the `reviewer:` rule: "REPOSITORY EVIDENCE and PLAN PATH CHECK are runner-verified; use tools only for claims they do not cover; issue independent reads in parallel in one turn; target at most 6 tool rounds."
 - Add `--max-budget-usd` per role as a backstop: about 2× the target, review $1.20 and author $1.20. Make it configurable at `providers.*.maxBudgetUsd`. This CLI version has no `--max-turns` flag.
 - Target: 32 turns → 6–8, and the final context from 120k to about 60k tokens. The review lands near $0.70.
+- As built:
+  - `PLAN PATH CHECK` (`planPathCheck` in `src/context.ts`) lists each allowed path as `exists` with its line count, `directory`, `new` with `parent: "exists"`, or `new` with the nearest existing ancestor. Paths outside the worktree show as `invalid`. Only the plan review gets it.
+  - The exploration line covers both roles at spec, plan and test-plan, not only the plan review. It is the same rule the Step 4 author guidance asked for.
+  - `maxBudgetUsd` is a Claude role setting and is **off by default**. A call that reaches the cap fails without an answer after the money is spent, so it is a backstop to set from measured costs, not a saving.
+  - `tokenPromptVersion` is now 6.
 
 ### Step 4: Close the last gap to 20% (−$0.3 to −0.5 per run)
 
 Choose one of these after Steps 1–3 have been measured:
 
-- **4a. Shared prefix, both roles on Opus (no change in quality).** Reorder `stationPrompt` so the shared, role-independent block comes first: rubric, template, documents, context, evidence. The role line, the role-specific boundaries and the revision request go last. With Step 1 the review starts seconds after the author, so its first turn reads about 35k tokens from the author's cache instead of writing them. That saves about $0.27 on the review. Prefer this one first.
+- **4a. Shared prefix — dropped: not achievable through the Claude CLI.** A probe on 2026-12-02 (Haiku, a 118 KB prompt, four calls) showed two blockers. (1) `--json-schema` becomes the `StructuredOutput` tool definition, and tools come first in the cache order: a second call with the review schema read 0 cached tokens, not even Claude Code's system prompt, while a repeat with the same schema read the whole prompt from cache. (2) Even with one shared schema, the CLI sends the prompt as one content block and places its cache breakpoint at the end, so a review prompt that shares only a prefix with the author's cannot hit an entry the author wrote. Original text: **Shared prefix, both roles on Opus (no change in quality).** Reorder `stationPrompt` so the shared, role-independent block comes first: rubric, template, documents, context, evidence. The role line, the role-specific boundaries and the revision request go last. With Step 1 the review starts seconds after the author, so its first turn reads about 35k tokens from the author's cache instead of writing them. That saves about $0.27 on the review. Prefer this one first.
 - **4b. Review on Sonnet 5.5** (`stations.plan.review.model = "claude-sonnet-5-5"`, which costs half as much as Opus). Validate it with `scripts/qualify-stations.ts` against the existing plan fixtures before adopting it. This cancels 4a: caches belong to one model.
-- **Author exploration guidance:** use the same "evidence first, parallel reads, at most 6 tool rounds" line as Step 3. 11 turns → about 6.
+- **Author exploration guidance — implemented with Step 3:** use the same "evidence first, parallel reads, at most 6 tool rounds" line as Step 3. 11 turns → about 6.
+- With 4a dropped, closing the last gap needs 4b (Sonnet review, after `scripts/qualify-stations.ts`) or a measured `shadowSampleRate`.
 
 ### Step 5: Make approval-time product work cheaper (no effect on run cost)
 

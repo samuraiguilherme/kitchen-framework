@@ -276,6 +276,11 @@ describe("machine-local Kitchen configuration", () => {
       timeoutMs: 600000,
     });
   });
+  it("accepts a positive maxBudgetUsd for Claude roles only", () => {
+    expect(loadConfig(fixture({ providers: { review: { provider: "claude", maxBudgetUsd: 1.2 } } })).providers.review.maxBudgetUsd).toBe(1.2);
+    for (const author of [{ provider: "codex", maxBudgetUsd: 1 }, { provider: "claude", maxBudgetUsd: 0 }, { provider: "claude", maxBudgetUsd: "1" }])
+      expect(() => loadConfig(fixture({ providers: { author } }))).toThrow(/provider configuration/);
+  });
   it("merges discovery roles and rejects unsupported session reuse", () => {
     const root = fixture({ discovery: { enabled: true, author: { provider: "claude", model: "reader" } } },
       { discovery: { author: { executable: "reader-cli" } } });

@@ -369,6 +369,10 @@ Set `providers.author.model` and `providers.review.model` in root `kitchen.confi
 
 Claude roles use compact station context by default. Set `"compactContext": false` on a provider role to retain the full station/check state; set it to `true` to opt Codex into the same compact context. DeepSeek keeps its `dsh.tokenPolicy.compactContext` compatibility setting, and a role-level `compactContext` overrides it.
 
+Claude roles also accept `"maxBudgetUsd"`, a per-call spending cap passed to `claude --max-budget-usd`. It is off by default. A call that reaches the cap fails without an answer, and its cost is already spent, so set the cap well above a normal call (about twice the usual cost; `kitchen usage` shows per-call costs). Product agent roles inherit it when they fall back to `providers.author` or `providers.review`.
+
+At the spec, plan and test-plan stations both roles are told to treat the runner-verified context sections as facts, batch independent reads in one turn and aim for at most 6 tool rounds. The plan review also gets a `PLAN PATH CHECK`: for each of the candidate's `allowedPaths`, whether the file exists (with its line count), or, for a new file, whether its parent directory exists.
+
 For machine-specific settings, create root `kitchen.config.local.json` (Git-ignored). It overrides shared settings, merging provider-role fields and station-role fields while preserving other settings. For example, select the Codex app's bundled CLI without putting a personal path in the shared configuration:
 
 ```json

@@ -1,4 +1,4 @@
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, statSync } from "node:fs";
 import path from "node:path";
 import { documentedStations, instructions, stationDocuments } from "./prompts.ts";
 import { git } from "./git.ts";
@@ -131,6 +131,38 @@ export async function buildContext(
     );
   }
   return sections.join("\n\n");
+}
+
+/**
+ * Runner-verified facts about a plan candidate's allowedPaths, for the plan
+ * review: which files exist (with their line counts) and, for new files,
+ * whether the parent directory exists or which ancestor is the nearest one
+ * that does. Most review exploration otherwise goes to checking exactly this.
+ */
+export function planPathCheck(worktree: string, paths: string[]): string {
+  const limit = 200;
+  const rows = paths.slice(0, limit).map((file) => {
+    let absolute: string;
+    try {
+      absolute = safePath(worktree, file);
+    } catch {
+      return { path: file, status: "invalid" };
+    }
+    if (existsSync(absolute)) {
+      if (statSync(absolute).isDirectory()) return { path: file, status: "directory" };
+      const content = readFileSync(absolute);
+      return content.includes(0)
+        ? { path: file, status: "exists", binary: true }
+        : { path: file, status: "exists", lines: content.toString("utf8").split(/\r?\n/).length };
+    }
+    let parent = path.posix.dirname(file);
+    while (parent !== "." && !existsSync(path.join(worktree, parent))) parent = path.posix.dirname(parent);
+    return parent === path.posix.dirname(file)
+      ? { path: file, status: "new", parent: "exists" }
+      : { path: file, status: "new", parent: "missing", nearestExistingAncestor: parent };
+  });
+  const more = paths.length > limit ? `; first ${limit} of ${paths.length}` : "";
+  return `PLAN PATH CHECK (runner-verified against the worktree for this candidate's allowedPaths${more}; "new" means the file does not exist yet):\n${JSON.stringify(rows)}`;
 }
 
 /**
