@@ -234,6 +234,20 @@ describe("product prompt compaction", () => {
     expect(prompt).toContain("Preserve human decision.");
     expect(prompt).not.toContain("passing details should be omitted");
   });
+
+  it("verifies approval quotes of the candidate it was shown", async () => {
+    const candidate = [{ path: "CANDIDATE.diff", content: "diff --git a/src/a.ts b/src/a.ts\n+export const answer = 42;\n" }];
+    const approve = (text: string) => async () => ({
+      verdict: "approve", feedback: "", rationale: "ok",
+      claims: [{ id: "c1", kind: "current-behavior", text: "The candidate returns 42.", derivation: "direct", premises: [],
+        quotes: [{ source: "repo", path: "CANDIDATE.diff", startLine: 2, endLine: 2, text }] }],
+    });
+    const input = { candidate, findings: [], checks: [], scopePaths: [] };
+    expect((await acceptCandidate(context(approve("+export const answer = 42;")), input)).verdict).toBe("approve");
+    const misquoted = await acceptCandidate(context(approve("+export const answer = 41;")), input);
+    expect(misquoted.verdict).toBe("escalate");
+    expect(misquoted.forced[0]).toMatch(/not found verbatim/);
+  });
 });
 
 describe("feature request source", () => {

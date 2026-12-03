@@ -27,7 +27,7 @@ import type { CheckResult, Config, ConversationEntry, FeatureState, Finding, Pro
 
 export const productAgentVersion = 3;
 export const verifierVersion = 3;
-export const acceptanceVersion = 2;
+export const acceptanceVersion = 3;
 const docs: Station[] = ["intent", "spec", "plan", "test-plan"];
 
 export interface ProductContext {
@@ -822,14 +822,23 @@ export async function acceptCandidate(context: ProductContext, input: Acceptance
     rubricText("product-acceptance"),
     boundaries,
     sharedPromptContext(context),
-    `CANDIDATE AT ${context.station}:\n${shown || "none"}`,
+    `CANDIDATE AT ${context.station} (quote it with source "repo", the FILE path and these line numbers):\n${shown || "none"}`,
     `FINDINGS:\n${JSON.stringify(input.findings)}`,
     `CHECKS (runner evidence):\n${JSON.stringify(input.checks.map(({ id, required, status, total, failed, reason }) => ({ id, required, status, total, failed, reason })))}`,
     `CANDIDATE DECISION ASSESSMENT (runner-verified):\n${JSON.stringify(assessmentPrompt)}`,
   ].join("\n\n"), true, "author") as Omit<AcceptanceVerdict, "modelVerdict" | "forced">;
   const { floor, forced } = runnerFloor(context, input);
-  // A rationale that cannot be checked cannot back an approval.
-  const resolve = sourceResolver(context);
+  // A rationale that cannot be checked cannot back an approval. The candidate
+  // shown above is quotable as source "repo" with its FILE path; it is not in
+  // the worktree's source files (a diff, or a feature document).
+  const resolveSource = sourceResolver(context);
+  const candidateFiles = new Map(input.candidate.map((file) => [file.path, file.content]));
+  const resolve = (quote: Quote): ResolvedSource | undefined => {
+    const shownCandidate = quote.source === "repo" ? candidateFiles.get(quote.path ?? "") : undefined;
+    return shownCandidate === undefined
+      ? resolveSource(quote)
+      : { text: shownCandidate, authority: "repo", level: "explicit", label: quote.path! };
+  };
   const unverifiable = output.claims.flatMap((claim) => claim.quotes.filter((quote) => {
     const source = resolve(quote);
     return !source || !quoteMatches(source.text, quote);
