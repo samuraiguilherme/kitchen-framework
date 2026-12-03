@@ -145,7 +145,15 @@ Config applied in `rad/kitchen.config.local.json`: `product.analysisTiming: "dec
     | All cheaper | 0.92 / 0.90 | 0.852 | 0.93 | 0 |
     | Final set | 0.92 / 0.90 | 0.889 | 1.00 | 0 |
 
-  - Every model set still fails rad's `minCompletenessRecovery` of 0.5: the completeness pass recovered none of the 3 decisions the first pass missed.
+  - Those "missed" decisions were not omissions. Every run, on every model set, filed "Readers can react to notes with emoji." under `permissions` ("Who may do what"), while the label expected `notes`. The completeness pass looks for uncovered sentences, so it cannot recover a topic disagreement. The `emoji-reactions` label now accepts `permissions`, as the share decision in the same case already did. The one remaining miss is real: Opus once split the share sentence into two fragments that neither contain the anchor. Re-scored with the corrected label:
+
+    | Models | Recall / precision | Outcome accuracy | Level accuracy | rad assessment thresholds |
+    |---|---|---|---|---|
+    | Opus | 0.97 / 0.95 | 0.867 | 0.94 | fails completeness recovery and outcome accuracy |
+    | All cheaper | 1.00 / 0.975 | 0.867 | 0.94 | fails outcome accuracy |
+    | Final set | 1.00 / 0.975 | 0.900 | 1.00 | passes all |
+
+  - These are re-scores of saved runs. The dataset change also changes the evaluation fingerprint, so recorded eligibility needs a fresh `kitchen evaluate product-assess --live`. Product-mode acceptance also needs `evaluation.acceptance.<station>` thresholds, which rad's policy does not define yet.
 - Plan run `e71352ff`: $1.26 (author $0.85 on Opus, review $0.41 on Sonnet), against $4.91 for run `725cf0bb`, which is 26%. The deferred product analysis is billed when the candidate is decided, and only 25% of candidates get the blind verdict.
 - Sonnet plan author: the run is still $0.26 over the $1.00 target, and most of the cost is the Opus author at $0.85.
   - A frozen replay of `e71352ff`'s author call (`scripts/replay-station.ts --live`) on Sonnet cost $0.45. It produced the same 31 ACs and the same 35 allowed paths, with no open questions. That run was a rerun, though: its prompt held the previous Opus draft, which Sonnet largely kept.

@@ -235,6 +235,9 @@
           {
             "ref": "reactions",
             "topic": "notes",
+            "acceptTopics": [
+              "permissions"
+            ],
             "subjectKey": "emoji reactions",
             "subjectAliases": [
               "reactions"
