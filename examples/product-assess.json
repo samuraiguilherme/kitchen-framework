@@ -302,10 +302,10 @@
           },
           {
             "ref": "offline",
-            "topic": "notes",
+            "topic": "data",
             "acceptTopics": [
-              "sharing",
-              "data"
+              "notes",
+              "sharing"
             ],
             "subjectKey": "offline caching",
             "subjectAliases": [
@@ -322,10 +322,10 @@
         "perDecision": {
           "offline": {
             "level": "unsupported",
-            "outcome": "revise"
+            "outcome": "escalate"
           }
         },
-        "candidateOutcome": "revise"
+        "candidateOutcome": "escalate"
       },
       "request": "Let owners share notes with view-only or edit access."
     },
