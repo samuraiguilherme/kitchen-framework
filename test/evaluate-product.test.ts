@@ -9,7 +9,6 @@ import {
   evaluateProduct,
   latestEvaluation,
   matchDecisions,
-  normalizeSubject,
   pinnedModel,
   productEvaluationKinds,
   readDataset,
@@ -45,20 +44,17 @@ function supportBatchResult(prompt: string) {
 }
 
 describe("extraction matching", () => {
-  it("normalizes subjects", () => {
-    expect(normalizeSubject("The  Share-Access!")).toBe("share access");
-  });
-
   it("a broad parent-topic paragraph prediction matches neither decision", () => {
     const expected = [expectedDecision(), expectedDecision({ ref: "title", topic: "notes", subjectKey: "title length", anchor: { path: "spec.md", startLine: 5, endLine: 5, text: "Titles" } })];
     const broad = predicted({ topic: "notes", subject: "requirements" }, { startLine: 1, endLine: 9, text: "Owners can share a note. Titles are short." });
     expect(matchDecisions(expected, [broad]).size).toBe(0);
-    // Right subject and anchor but a paragraph-wide span is still not credited.
+    // Right topic and anchor but a paragraph-wide span is still not credited.
     expect(compatible(expected[0]!, predicted({}, { startLine: 1, endLine: 9, text: "x Owners can share a note y" }))).toBe(false);
   });
 
-  it("credits precise predictions, aliases and curated topics only", () => {
-    expect(compatible(expectedDecision(), predicted({ subject: "Sharing access levels" }))).toBe(true);
+  it("credits precise predictions on topic and anchor, whatever the subject wording", () => {
+    expect(compatible(expectedDecision(), predicted({ subject: "Owners can share notes with view-only or edit access" }))).toBe(true);
+    expect(compatible(expectedDecision(), predicted({}, { text: "Titles are short." }))).toBe(false);
     expect(compatible(expectedDecision(), predicted({ topic: "permissions" }))).toBe(false);
     expect(compatible(expectedDecision({ acceptTopics: ["permissions"] }), predicted({ topic: "permissions" }))).toBe(true);
     expect(compatible(expectedDecision(), predicted({}, { startLine: 7, endLine: 7 }))).toBe(false);
@@ -242,7 +238,7 @@ describe("evaluation harness", () => {
     writeFileSync(file, JSON.stringify(dataset));
     const [share, reshare] = table.expected!.decisions;
     const asPrediction = (item: typeof share) => ({
-      ref: item!.ref, topic: item!.topic, subject: item!.subjectKey, statement: item!.anchor.text,
+      ref: item!.ref, topic: item!.topic, subject: item!.subjectKey ?? item!.ref, statement: item!.anchor.text,
       location: { ...item!.anchor },
     });
     const provider = async (request: ProviderRequest) => {

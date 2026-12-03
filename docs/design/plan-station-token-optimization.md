@@ -137,6 +137,18 @@ Config applied in `rad/kitchen.config.local.json`: `product.analysisTiming: "dec
   - All five kinds on Haiku or Sonnet: 4 of 18 wrong, $0.52. However, the Haiku support verifier rejected the supported share decision 4 times instead of once. It marked coverage "incomplete" when claims quoted the rules rather than the spec line.
   - Final set, with support left on the Opus verifier: 3 of 18 wrong, $0.81.
   - `product-acceptance --station plan` gave 3 of 3 correct escalations on both Opus and the cheaper models.
-  - The extraction recall and precision metrics read 0 for every model, because `compatible()` in `src/evaluate-product.ts` requires the model's free-text subject to equal a labelled key word for word. They cannot compare models until that matcher changes.
+  - At first, extraction recall and precision read 0 for every model, because `compatible()` in `src/evaluate-product.ts` required the model's free-text subject to equal a labelled key word for word. The matcher now uses topic and anchor only. Re-scoring the saved runs (`score()` is exported for this) gives:
+
+    | Models | Recall / precision | Outcome accuracy | Level accuracy | Missed escalations |
+    |---|---|---|---|---|
+    | Opus | 0.92 / 0.90 | 0.857 | 0.94 | 0 |
+    | All cheaper | 0.92 / 0.90 | 0.852 | 0.93 | 0 |
+    | Final set | 0.92 / 0.90 | 0.889 | 1.00 | 0 |
+
+  - Every model set still fails rad's `minCompletenessRecovery` of 0.5: the completeness pass recovered none of the 3 decisions the first pass missed.
 - Plan run `e71352ff`: $1.26 (author $0.85 on Opus, review $0.41 on Sonnet), against $4.91 for run `725cf0bb`, which is 26%. The deferred product analysis is billed when the candidate is decided, and only 25% of candidates get the blind verdict.
+- Sonnet plan author: the run is still $0.26 over the $1.00 target, and most of the cost is the Opus author at $0.85.
+  - A frozen replay of `e71352ff`'s author call (`scripts/replay-station.ts --live`) on Sonnet cost $0.45. It produced the same 31 ACs and the same 35 allowed paths, with no open questions. That run was a rerun, though: its prompt held the previous Opus draft, which Sonnet largely kept.
+  - From scratch, `qualify-stations.ts --cases token-plan` with Sonnet as author and reviewer passed 6 of 6 quality checks, at $0.05–0.08 per author call.
+  - Adopted on rad (`stations.plan.author.model: "claude-sonnet-5-5"`). Plan run `1cb75777` cost $0.77: author $0.40, review $0.38. That is 16% of the $4.91 baseline, under the $1.00 target. The review found 3 non-blocking issues, the same count as the Opus-authored `e71352ff`, and one of them is the same `.page-main[hidden]` issue. No blocking findings.
 - Regression found and fixed: the Step 1 instruction dedupe changed the text the approval fingerprint hashes, so every approval in a project whose AGENTS.md and CLAUDE.md match went stale on upgrade. The fingerprint now uses `instructionsForFingerprint`, which keeps the earlier rendering; prompts keep the deduplicated text.

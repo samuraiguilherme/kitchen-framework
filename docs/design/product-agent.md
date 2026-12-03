@@ -281,7 +281,7 @@ Product-approved documents **do not** acquire authority.
     { id, station, tags[], authority: <fixture snapshot>, decisions: <fixture store>, candidate,
       expected: {
         decisions: [{ref, topic, acceptTopics?: [topicId],          // curated equivalents; no automatic ancestry
-                     subjectKey, subjectAliases?: [string],        // normalized subject plus curated equivalents
+                     subjectKey?, subjectAliases?: [string],       // readable labels; not used for matching
                      anchor: {path, startLine, endLine, text},     // the exact sentence or clause that makes the decision
                      maxSpanLines?: number}],                       // default: anchor lines + 1
         hard: [ref],                          // fixture hint for hard-to-extract decisions; not a scoring denominator
@@ -291,7 +291,7 @@ Product-approved documents **do not** acquire authority.
     ```
   - **Matching.** A prediction is *compatible* with an expected decision only if **all** of these hold:
     - Its topic is the expected `topic` or is listed in `acceptTopics`. A parent topic gets no credit unless curated.
-    - `normalizeSubject(prediction.subject)` is `subjectKey` or one of the `subjectAliases`. Normalization lowercases, collapses whitespace and strips punctuation and articles.
+    - The subject wording is not compared. An earlier rule required the normalized subject to equal `subjectKey` or an alias, but models phrase subjects freely ("Owners can share notes with view-only or edit access" for "share access"), so every model scored 0 recall. The topic and the anchor already pin the decision to its clause.
     - Its location is in the same `path`, contains the normalized `anchor.text`, and spans no more than `maxSpanLines`. A broad paragraph span is not credited.
   - **One-to-one in both directions.** Compute a maximum-cardinality bipartite matching over compatible pairs, so each prediction matches at most one expected decision and each expected decision at most one prediction.
     - Unmatched predictions are false positives, and duplicates count against precision.

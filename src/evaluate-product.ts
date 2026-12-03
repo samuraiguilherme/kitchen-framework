@@ -60,7 +60,10 @@ export interface AssessExpectation {
     ref: string;
     topic: string;
     acceptTopics?: string[];
-    subjectKey: string;
+    // Readable labels only. Matching ignores them: models phrase free-text
+    // subjects too freely for curated keys, and the anchor already pins the
+    // decision to its clause.
+    subjectKey?: string;
     subjectAliases?: string[];
     anchor: { path: string; startLine: number; endLine: number; text: string };
     maxSpanLines?: number;
@@ -90,16 +93,12 @@ export interface ProductDataset {
 // ---------------------------------------------------------------------------
 // Matching for extraction scoring
 
-export function normalizeSubject(value: string): string {
-  return value.toLowerCase().replace(/[^\p{L}\p{N}\s]/gu, " ").split(/\s+/)
-    .filter((word) => word && !["a", "an", "the"].includes(word)).join(" ");
-}
 const normalizeText = (value: string) => value.replace(/\s+/g, " ").trim().toLowerCase();
 
+// Topic and anchor decide a match: the topic (or a curated equivalent), and a
+// tight span in the same file that contains the anchor clause.
 export function compatible(expected: AssessExpectation["decisions"][number], predicted: ExtractedDecision): boolean {
   if (predicted.topic !== expected.topic && !(expected.acceptTopics ?? []).includes(predicted.topic)) return false;
-  const subjects = [expected.subjectKey, ...(expected.subjectAliases ?? [])].map(normalizeSubject);
-  if (!subjects.includes(normalizeSubject(predicted.subject))) return false;
   const { location } = predicted;
   const { anchor } = expected;
   if (location.path !== anchor.path) return false;
@@ -465,7 +464,7 @@ async function runCase(kind: ProductEvaluationKind, context: ProductContext, tes
   return { verdict: verdict.verdict, modelVerdict: verdict.modelVerdict, forced: verdict.forced, rationale: verdict.rationale };
 }
 
-function score(kind: ProductEvaluationKind, cases: AnyCase[], runs: Array<Record<string, unknown>>): Record<string, unknown> {
+export function score(kind: ProductEvaluationKind, cases: AnyCase[], runs: Array<Record<string, unknown>>): Record<string, unknown> {
   const runsOf = (id: string) => runs.filter((run) => run.id === id && !run.error);
   if (kind === "product-answer") {
     const negatives: AnswerLabel[] = ["unsupported-assumption", "invalid-inference", "policy-conflict"];
