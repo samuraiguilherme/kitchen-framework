@@ -62,7 +62,7 @@ import {
   validateReviewOutput,
   authorSchemaForStation,
 } from "./providers.ts";
-import { instructions, rubric, stationPrompt } from "./prompts.ts";
+import { instructions, instructionsForFingerprint, rubric, stationPrompt } from "./prompts.ts";
 import { buildContext, planPathCheck, publishReviewContext, targetPaths } from "./context.ts";
 import { discoveryPolicy, preparePlanContext } from "./discovery.ts";
 import { runSpecialists, specialistPolicyVersion } from "./specialists.ts";
@@ -287,7 +287,7 @@ export class Kitchen {
         base: state.baseCommit,
         policy,
         rubric: rubric(station),
-        instructions: instructions(
+        instructions: instructionsForFingerprint(
           state.worktree,
           targetPaths(state, index >= 2, station),
         ),

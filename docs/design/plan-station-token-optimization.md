@@ -126,3 +126,17 @@ If the goal is read as "the plan station at or under 20% of a 5-hour window", St
    - Review findings on the same candidate stay comparable: the same blocking findings, and no lost path or AC-coverage issues.
    - For Step 5: product agreement from `kitchen evaluate product` does not drop.
 3. Done when a plan run costs ≤ $1.00 with no lost blocking review findings.
+
+## Measured on rad (2026-12-03)
+
+Config applied in `rad/kitchen.config.local.json`: `product.analysisTiming: "decision"`, `product.shadowSampleRate: 0.25`, `stations.plan.review.model: "claude-sonnet-5-5"`, and `product.models` with extract and compliance on `claude-haiku-5-5` and assess and acceptance on `claude-sonnet-5-5`.
+
+- Sonnet plan review: `scripts/qualify-stations.ts --live --cases token-plan --iterations 3` passed 6 of 6 quality checks (runner gate and exact scope) on Sonnet and on Opus. The median review cost was $0.066 on Sonnet and $0.144 on Opus. Both models raised only non-blocking findings.
+- `product.models`: the `product-assess` example set has 6 cases × 3 repeats, scored against its labels.
+  - Opus: 4 of 18 candidate outcomes wrong, $2.48.
+  - All five kinds on Haiku or Sonnet: 4 of 18 wrong, $0.52. However, the Haiku support verifier rejected the supported share decision 4 times instead of once. It marked coverage "incomplete" when claims quoted the rules rather than the spec line.
+  - Final set, with support left on the Opus verifier: 3 of 18 wrong, $0.81.
+  - `product-acceptance --station plan` gave 3 of 3 correct escalations on both Opus and the cheaper models.
+  - The extraction recall and precision metrics read 0 for every model, because `compatible()` in `src/evaluate-product.ts` requires the model's free-text subject to equal a labelled key word for word. They cannot compare models until that matcher changes.
+- Plan run `e71352ff`: $1.26 (author $0.85 on Opus, review $0.41 on Sonnet), against $4.91 for run `725cf0bb`, which is 26%. The deferred product analysis is billed when the candidate is decided, and only 25% of candidates get the blind verdict.
+- Regression found and fixed: the Step 1 instruction dedupe changed the text the approval fingerprint hashes, so every approval in a project whose AGENTS.md and CLAUDE.md match went stale on upgrade. The fingerprint now uses `instructionsForFingerprint`, which keeps the earlier rendering; prompts keep the deduplicated text.

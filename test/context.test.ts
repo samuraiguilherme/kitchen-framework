@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { buildContext, planPathCheck, publishReviewContext, targetPaths } from "../src/context.ts";
-import { stationPrompt } from "../src/prompts.ts";
+import { instructionsForFingerprint, stationPrompt } from "../src/prompts.ts";
 import type {
   AuthorOutput,
   FeatureState,
@@ -188,6 +188,11 @@ describe("station-specific context", () => {
     const context = await buildContext(state, "intent", root);
     expect(context.match(/ROOT_REQUIRED_INSTRUCTION/g)).toHaveLength(1);
     expect(context).toContain("FILE CLAUDE.md (same content as AGENTS.md)");
+    // Approval fingerprints hash the full rendering, so the dedupe does not
+    // mark approvals stale in projects whose AGENTS.md and CLAUDE.md match.
+    expect(instructionsForFingerprint(root)).toBe(
+      ["FILE AGENTS.md", "ROOT_REQUIRED_INSTRUCTION", "", "FILE CLAUDE.md", "ROOT_REQUIRED_INSTRUCTION"].join("\n"),
+    );
   });
 
   it("keeps cross-station blockers and required documents while pruning unrelated state and profiles", async () => {

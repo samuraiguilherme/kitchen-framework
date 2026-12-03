@@ -22,8 +22,16 @@ export function instructionFiles(root: string, paths: string[] = []): string[] {
   }
   return [...files].filter((file) => existsSync(path.join(root, file)));
 }
+// The approval fingerprint hashes this rendering. Keep it byte-identical:
+// changing it marks every existing approval stale on upgrade.
+export function instructionsForFingerprint(root: string, paths: string[] = []): string {
+  return instructionFiles(root, paths)
+    .map((file) => `FILE ${file}\n${readFileSync(path.join(root, file), "utf8")}`)
+    .join("\n\n");
+}
 export function instructions(root: string, paths: string[] = []): string {
-  // AGENTS.md and CLAUDE.md are often the same text; send it once.
+  // AGENTS.md and CLAUDE.md are often the same text; send it once. Prompt
+  // text only: fingerprints use instructionsForFingerprint.
   const seen = new Map<string, string>();
   return instructionFiles(root, paths)
     .map((file) => {
