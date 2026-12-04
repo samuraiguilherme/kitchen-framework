@@ -770,11 +770,14 @@ export class Kitchen {
       // A document candidate depends only on its inputs (accepted upstream
       // documents, product context, its own edited draft, station config).
       // With none of them changed and no feedback, a rerun repeats the same
-      // model work for a statistically similar draft.
+      // model work for a statistically similar draft. Decisions the author
+      // never saw are a changed input even when the fingerprint, which holds
+      // only the recorded exposure, is the same: approval refuses them.
       if (
         docs.includes(station) && pending?.status === "awaiting-approval" && !revision &&
         !options.force && !options.feedback?.trim() && pending.reviewFingerprint &&
-        pending.reviewFingerprint === await this.fingerprint(state, station)
+        pending.reviewFingerprint === await this.fingerprint(state, station) &&
+        !(this.product.active(state) && this.product.unseenChanges(state, station, pending).length)
       ) {
         const usage = summarizeProviderUsage(pending.metrics?.providers ?? []);
         const cost = usage.callsWithCost ? ` (last run: $${usage.reportedCostUsd.toFixed(2)} reported provider cost)` : "";

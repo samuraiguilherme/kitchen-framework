@@ -383,6 +383,34 @@ describe("product agent workflow", () => {
     await kitchen.approve("answer", "spec", { actor: "chef" });
   });
 
+  it("reruns a candidate whose check added a topic its author never saw decisions on", async () => {
+    const line = documents.spec!.split("\n").findIndex((text) => text.includes("Return 42.")) + 1;
+    const { kitchen, store } = productFixture({
+      questions: (request, count) => request.station === "intent" && count === 1 ? [{ id: "value", text: "What should the answer be?" }] : [],
+      extract: (request) => request.station !== "spec" || request.prompt.includes("Completeness pass")
+        ? { decisions: [], omitted: [] }
+        : { decisions: [{ ref: "d1", topic: "copy", subject: "tone", statement: "Return 42.", location: { path: "docs/features/answer/spec.md", startLine: line, endLine: line, text: "Return 42." } }], omitted: [] },
+      assess: () => ({ assessments: [{ ref: "d1", topic: "copy", subject: "tone", appliesTo: { topics: ["copy"], global: false }, claims: [claim("Return 42.")], conflicts: [] }] }),
+    });
+    await kitchen.start("answer", { request: "Return 42." });
+    await kitchen.run("answer", "intent");
+    await kitchen.approve("answer", "intent", { actor: "chef" });
+    await store.append({
+      op: "add", kind: "human", scope: "product", feature: "other", derivedFrom: [], claims: [], actor: "pat", at: "t",
+      idempotencyKey: "tone", topic: "copy", subject: "tone", answer: "Friendly.", appliesTo: { topics: ["copy"], global: false },
+    });
+    // Spec's author saw only LD-1; checking its candidate adds "copy", which
+    // makes LD-2 relevant without any store change.
+    const first = await kitchen.run("answer", "spec");
+    expect(first.stations.spec?.productContext?.exposure.decisions.map((d) => d.id)).toEqual(["LD-1"]);
+    await expect(kitchen.approve("answer", "spec", { actor: "chef" })).rejects.toThrow(/Product decisions changed[^]*LD-2[^]*Rerun spec/);
+    // The rerun the error asks for is not refused as unchanged.
+    const rerun = await kitchen.run("answer", "spec");
+    expect(rerun.stations.spec?.runId).not.toBe(first.stations.spec?.runId);
+    expect(rerun.stations.spec?.productContext?.exposure.decisions.map((d) => d.id)).toEqual(["LD-1", "LD-2"]);
+    await kitchen.approve("answer", "spec", { actor: "chef" });
+  });
+
   it("protects the authority from plan scope and candidate edits", async () => {
     const { kitchen, root } = productFixture({ questions: firstQuestion });
     const started = await kitchen.start("answer", { request: "Return 42." });

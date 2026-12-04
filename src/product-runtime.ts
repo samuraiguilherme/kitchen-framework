@@ -481,11 +481,18 @@ export class ProductRuntime {
     this.project(state);
   }
 
+  // Relevant decisions that differ from what the candidate's author saw. The
+  // view can change without a store change: checking a candidate adds its
+  // decisions' topics to the station.
+  unseenChanges(state: FeatureState, station: Station, record: StationRecord | undefined): string[] {
+    if (!record?.productContext) return [];
+    return viewChanges(record.productContext.exposure, this.view(state, station).relevant);
+  }
+
   // Both approval paths: the candidate's exposure must still be the
   // station's relevant view at the current store head.
   async assertViewCurrent(state: FeatureState, station: Station, record: StationRecord): Promise<void> {
-    if (!record.productContext) return;
-    const changes = viewChanges(record.productContext.exposure, this.view(state, station).relevant);
+    const changes = this.unseenChanges(state, station, record);
     if (changes.length)
       throw new Error(
         `Product decisions changed since this candidate was authored (${changes.join(", ")}). Rerun ${station} so the author sees them.`,
