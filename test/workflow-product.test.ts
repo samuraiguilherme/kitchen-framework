@@ -368,6 +368,21 @@ describe("product agent workflow", () => {
     await kitchen.approve("answer", "intent", { actor: "chef" });
   });
 
+  it("a station's first author sees the decisions on topics its upstream stations settled", async () => {
+    const { kitchen } = productFixture({
+      questions: (request, count) => request.station === "intent" && count === 1 ? [{ id: "value", text: "What should the answer be?" }] : [],
+    });
+    await kitchen.start("answer", { request: "Return 42." });
+    await kitchen.run("answer", "intent");
+    await kitchen.approve("answer", "intent", { actor: "chef" });
+    // Spec asks nothing, so only the inherited "answers" topic makes the
+    // intent decision (LD-1, not global) part of what its author sees.
+    const state = await kitchen.run("answer", "spec");
+    expect(state.product?.stations.spec?.topics).toEqual(["answers"]);
+    expect(state.stations.spec?.productContext?.exposure.decisions.map((d) => d.id)).toEqual(["LD-1"]);
+    await kitchen.approve("answer", "spec", { actor: "chef" });
+  });
+
   it("protects the authority from plan scope and candidate edits", async () => {
     const { kitchen, root } = productFixture({ questions: firstQuestion });
     const started = await kitchen.start("answer", { request: "Return 42." });

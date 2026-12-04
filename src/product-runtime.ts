@@ -70,10 +70,16 @@ export class ProductRuntime {
   private viewContext(state: FeatureState, loaded = this.loaded(state)): ViewContext {
     return { feature: state.feature, authorityId: state.authority!.id, policy: loaded.policy };
   }
+  // A station starts with the topics its upstream stations settled, so its
+  // first author already sees the decisions on them. Starting empty showed
+  // the first author nothing, and the topics its candidate's check added
+  // afterwards then blocked approval with decisions the author never saw.
   stationState(state: FeatureState, station: Station): ProductStationState {
     state.product ??= { storeCursor: 0, stations: {} };
-    return (state.product.stations[station] ??= {
-      epoch: 0, round: 0, questions: {}, topics: [], revisions: { count: 0, items: {} },
+    const stations = state.product.stations;
+    return (stations[station] ??= {
+      epoch: 0, round: 0, revisions: { count: 0, items: {} }, questions: {},
+      topics: [...new Set(stationOrder.slice(0, stationOrder.indexOf(station)).flatMap((name) => stations[name]?.topics ?? []))],
     });
   }
 
