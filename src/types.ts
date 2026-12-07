@@ -33,6 +33,12 @@ export interface CheckDefinition {
   required: boolean;
   expectation: "red" | "green";
 }
+/** A bounded excerpt of one failing test or command, for the next author pass. */
+export interface CheckFailure {
+  test: string;
+  message: string;
+  location?: string;
+}
 export interface CheckResult {
   id: string;
   required: boolean;
@@ -40,6 +46,8 @@ export interface CheckResult {
   total?: number;
   failed?: number;
   reason?: string;
+  failures?: CheckFailure[];
+  failuresOmitted?: number;
   sourceFingerprint?: string;
   evidence?: string;
   evidenceHashes?: Record<string, string>;
@@ -266,6 +274,14 @@ export interface StationRecord {
   // publish-preview.json and identified by hash (product-active only).
   previewMode?: "frozen";
   escalations?: Array<{ questionKey: string; text: string; reason: string }>;
+  // Runner evidence from the candidate this run replaces, shown to its author.
+  previousAttempt?: PreviousAttempt;
+}
+export interface PreviousAttempt {
+  runId: string;
+  status: StationRecord["status"];
+  error?: string;
+  checks: Array<Pick<CheckResult, "id" | "required" | "status" | "reason" | "total" | "failed" | "failures" | "failuresOmitted">>;
 }
 export interface AuthorSession {
   id: string;

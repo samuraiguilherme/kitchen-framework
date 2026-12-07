@@ -8,6 +8,7 @@ import {
 } from "node:fs";
 import path from "node:path";
 import net from "node:net";
+import { stripVTControlCharacters } from "node:util";
 import spawn from "cross-spawn";
 import { finding, hash, safePath } from "./domain.ts";
 import { runProcess, stopProcess } from "./process.ts";
@@ -15,6 +16,7 @@ import { executeSetup } from "./setup-runner.ts";
 import { collectManualObservation } from "./manual-observations.ts";
 import type {
   CheckDefinition,
+  CheckFailure,
   CheckResult,
   Finding,
   ManualObservation,
@@ -39,12 +41,57 @@ interface Assertion {
   status: string;
   failureMessages?: string[];
 }
+type FailureDigest = { failures?: CheckFailure[]; failuresOmitted?: number };
+const maxFailures = 8;
+const maxMessageChars = 600;
+const maxOutputChars = 1500;
+
+function clip(text: string, limit: number, keep: "head" | "tail" = "head"): string {
+  const clean = stripVTControlCharacters(text).trim();
+  if (clean.length <= limit) return clean;
+  return keep === "head" ? `${clean.slice(0, limit)}…` : `…${clean.slice(-limit)}`;
+}
+function relativeTo(root: string | undefined, text: string): string {
+  if (!root) return text;
+  const forward = (value: string) => value.replaceAll("\\", "/");
+  const prefix = `${forward(path.resolve(root))}/`;
+  const normalized = forward(text).replace(/file:\/\/\/?/g, "");
+  // Windows paths may differ only in drive-letter case between tools.
+  const index = normalized.toLowerCase().indexOf(prefix.toLowerCase());
+  return index < 0 ? normalized : normalized.slice(0, index) + normalized.slice(index + prefix.length);
+}
+/** Splits a test failure into its diagnostic and first project stack frame. */
+function failureFrom(test: string, message: string, root?: string): CheckFailure {
+  const [diagnostic, ...frames] = message.split(/\r?\n\s+at /);
+  const frame = frames
+    .map((line) => line.split(/\r?\n/, 1)[0]!.trim())
+    .map((line) => line.match(/\((.+)\)$/)?.[1] ?? line)
+    .find((line) => !/node_modules|node:internal|^node:|^<anonymous>/.test(line));
+  return {
+    test: clip(relativeTo(root, test), 200),
+    message: clip(relativeTo(root, diagnostic!), maxMessageChars),
+    ...(frame ? { location: clip(relativeTo(root, frame), 200) } : {}),
+  };
+}
+function bounded(failures: CheckFailure[]): FailureDigest {
+  if (!failures.length) return {};
+  return {
+    failures: failures.slice(0, maxFailures),
+    ...(failures.length > maxFailures ? { failuresOmitted: failures.length - maxFailures } : {}),
+  };
+}
+/** The tail of a failed command's output, when no test report explains it. */
+export function outputDigest(output: string, root?: string): FailureDigest {
+  const text = clip(relativeTo(root, output), maxOutputChars, "tail");
+  return text ? bounded([{ test: "command output", message: text }]) : {};
+}
 export function classifyTestOutput(
   raw: string,
   code: number,
   expectation: "red" | "green",
   acIds: string[],
-): { status: string; total: number; failed: number; reason: string } {
+  root?: string,
+): { status: string; total: number; failed: number; reason: string } & FailureDigest {
   const unverified = (reason: string) => ({
     status: "unverified",
     total: 0,
@@ -73,6 +120,16 @@ export function classifyTestOutput(
     ["passed", "failed"].includes(a.status),
   );
   const failed = executed.filter((a) => a.status === "failed");
+  const digest = (): FailureDigest => bounded([
+    ...report.testResults
+      .filter((r: { status?: unknown; message?: unknown; assertionResults: unknown[] }) =>
+        typeof r.message === "string" && r.message.trim() &&
+        (r.status === "failed" || !r.assertionResults.length))
+      .map((r: { name?: unknown; message: string }) =>
+        failureFrom(typeof r.name === "string" ? r.name : "test file", r.message, root)),
+    ...failed.map((a) =>
+      failureFrom(a.fullName, a.failureMessages?.[0] ?? "Failed without a message.", root)),
+  ]);
   const matches = (a: Assertion, id: string) =>
     new RegExp(`(?:^|[^A-Z0-9-])${id}(?:$|[^A-Z0-9-])`).test(a.fullName);
   const total = executed.length;
@@ -82,12 +139,13 @@ export function classifyTestOutput(
     report.numFailedTests !== failed.length ||
     report.numPassedTests !== executed.length - failed.length
   )
-    return unverified("Zero tests or inconsistent discovered/executed counts.");
+    return { ...unverified("Zero tests or inconsistent discovered/executed counts."), ...digest() };
   if (acIds.some((id) => !executed.some((a) => matches(a, id))))
     return {
       ...unverified("A required criterion has no executed test."),
       total,
       failed: failed.length,
+      ...digest(),
     };
   const infrastructure =
     /SyntaxError|TypeError|ReferenceError|Cannot find|module not found|ECONN|ENOTFOUND|EACCES|ENOENT|failed to (?:load|resolve)|timed?\s*out/i;
@@ -152,6 +210,7 @@ export function classifyTestOutput(
       expectation === "red"
         ? "Expected behavioral RED was not established; inspect infrastructure, skipped tests, and failure coverage."
         : "Required GREEN was not established.",
+    ...digest(),
   };
 }
 export function validateCheckPlan(
@@ -598,6 +657,8 @@ async function executeOne(
     if (profile.parser === "exit-code") {
       result.status = execution.code === 0 ? "passed" : "failed";
       result.reason = "Command exit evidence; no behavioral coverage claimed.";
+      if (execution.code !== 0)
+        Object.assign(result, outputDigest(`${execution.stdout}\n${execution.stderr}`, root));
     } else {
       let raw = execution.stdout;
       if (reportFile) {
@@ -613,6 +674,7 @@ async function executeOne(
           raw = contents.toString("utf8");
         } catch (error) {
           result.reason = `Required test report artifact is unavailable: ${error instanceof Error ? error.message : String(error)}`;
+          Object.assign(result, outputDigest(`${execution.stdout}\n${execution.stderr}`, root));
           return finish();
         }
       }
@@ -628,8 +690,12 @@ async function executeOne(
           execution.code,
           input.green ? "green" : check.expectation,
           check.acIds,
+          root,
         ),
       );
+      // A report parser consumes stdout; stderr explains an unreadable report.
+      if (!["passed", "expected-red"].includes(result.status) && !result.failures)
+        Object.assign(result, outputDigest(reportFile ? `${execution.stdout}\n${execution.stderr}` : execution.stderr, root));
     }
     return finish();
   } finally {

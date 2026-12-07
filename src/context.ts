@@ -5,7 +5,7 @@ import { git } from "./git.ts";
 import { loadConfig } from "./config.ts";
 import { readPreparation } from "./preparation.ts";
 import { safePath } from "./domain.ts";
-import type { FeatureState, Station } from "./types.ts";
+import type { FeatureState, PreviousAttempt, Station, StationRecord } from "./types.ts";
 import { contextDocuments, contextPaths, evidenceBundle } from "./evidence-bundle.ts";
 
 export function targetPaths(
@@ -26,6 +26,29 @@ export function targetPaths(
       if (existsSync(path.join(state.worktree, kind, name, "package.json")))
         explicit.push(`${kind}/${name}`);
   return [...new Set([...explicit.map((directory) => `${directory}/AGENTS.md`), ...exact])];
+}
+
+/**
+ * Runner evidence of why the candidate a rerun replaces failed: its failing
+ * checks (with their bounded failure digests) and any runner error. Only
+ * objective evidence is carried; review findings stay with the human.
+ */
+export function carriedAttempt(pending?: StationRecord): PreviousAttempt | undefined {
+  if (!pending) return undefined;
+  // Answering questions, or a run that produced no candidate, continues the
+  // same attempt: keep the evidence it was given.
+  if (["awaiting-input", "running"].includes(pending.status) || (pending.status === "failed" && !pending.output))
+    return pending.previousAttempt;
+  if (!["awaiting-approval", "failed"].includes(pending.status)) return undefined;
+  const checks = pending.checks
+    .filter((check) => check.status === "failed" || check.failures?.length)
+    .map(({ id, required, status, reason, total, failed, failures, failuresOmitted }) =>
+      ({ id, required, status, reason, total, failed, failures, failuresOmitted }));
+  const error = pending.status === "failed" && pending.error
+    ? pending.error.length > 2000 ? `${pending.error.slice(0, 2000)}…` : pending.error
+    : undefined;
+  if (!checks.length && !error) return undefined;
+  return { runId: pending.runId, status: pending.status, ...(error ? { error } : {}), checks };
 }
 
 export async function buildContext(
@@ -90,6 +113,11 @@ export async function buildContext(
       ),
     )}`,
   );
+  const previous = state.stations[station]?.previousAttempt;
+  if (previous)
+    sections.push(
+      `PREVIOUS CANDIDATE FAILURES (runner-verified evidence from run ${previous.runId}, the ${station} candidate this run replaces; excerpts are bounded and full output remains in its evidence; resolve the causes without weakening approved tests, checks or scope):\n${JSON.stringify(previous)}`,
+    );
   const profileSources: Record<Station, Station[]> = {
     intent: [],
     spec: [],

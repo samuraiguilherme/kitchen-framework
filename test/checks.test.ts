@@ -1,6 +1,8 @@
+import path from "node:path";
 import { describe, expect, it } from "vitest";
 import {
   classifyTestOutput,
+  outputDigest,
   validateCheckPlan,
   localUrl,
 } from "../src/checks.ts";
@@ -119,6 +121,71 @@ describe("RED and GREEN evidence", () => {
     expect(
       classifyTestOutput(results("passed"), 1, "green", ["AC-1"]).status,
     ).toBe("failed");
+  });
+});
+
+describe("failure digests for the next author pass", () => {
+  const root = path.resolve("C:/work/project");
+  const message = "AssertionError: expected 0 to be 42 // Object.is equality\n\n- Expected\n+ Received\n\n- 42\n+ 0\n" +
+    `    at ${root.replaceAll("\\", "/")}/node_modules/@vitest/runner/dist/index.js:1:1\n` +
+    `    at Object.<anonymous> (file:///${root.replaceAll("\\", "/")}/src/answer.test.ts:6:54)\n` +
+    "    at runWithTimeout (file:///C:/elsewhere/runner.js:1:1)";
+  it("names the failing test, its diagnostic and first project frame without the stack", () => {
+    const result = classifyTestOutput(results("failed", message), 1, "green", ["AC-1"], root);
+    expect(result.status).toBe("failed");
+    expect(result.failures).toEqual([{
+      test: "AC-1 sends one invitation",
+      message: "AssertionError: expected 0 to be 42 // Object.is equality\n\n- Expected\n+ Received\n\n- 42\n+ 0",
+      location: "src/answer.test.ts:6:54",
+    }]);
+    expect(result.failuresOmitted).toBeUndefined();
+  });
+  it("adds no digest to passing GREEN or established RED", () => {
+    expect(classifyTestOutput(results("passed"), 0, "green", ["AC-1"]).failures).toBeUndefined();
+    expect(classifyTestOutput(results("failed"), 1, "red", ["AC-1"]).failures).toBeUndefined();
+  });
+  it("explains RED that failed for an infrastructure reason", () => {
+    const result = classifyTestOutput(
+      results("failed", "TypeError: answer is not a function\n    at src/answer.test.ts:3:1"), 1, "red", ["AC-1"]);
+    expect(result.status).toBe("failed");
+    expect(result.failures?.[0]).toMatchObject({ message: "TypeError: answer is not a function", location: "src/answer.test.ts:3:1" });
+  });
+  it("reports a test file that failed to load before running any test", () => {
+    const report = {
+      numTotalTests: 0, numPassedTests: 0, numFailedTests: 0, numFailedTestSuites: 1,
+      testResults: [{
+        name: `${root}/src/answer.test.ts`, status: "failed", assertionResults: [],
+        message: "Failed to load url ./answer (resolved id: ./answer) in src/answer.test.ts. Does the file exist?",
+      }],
+    };
+    const result = classifyTestOutput(JSON.stringify(report), 1, "green", [], root);
+    expect(result.status).toBe("unverified");
+    expect(result.failures).toEqual([{
+      test: "src/answer.test.ts",
+      message: "Failed to load url ./answer (resolved id: ./answer) in src/answer.test.ts. Does the file exist?",
+    }]);
+  });
+  it("bounds the number and size of failures", () => {
+    const report = {
+      numTotalTests: 10, numPassedTests: 0, numFailedTests: 10,
+      testResults: [{ assertionResults: Array.from({ length: 10 }, (_, index) => ({
+        fullName: `AC-1 case ${index}`, status: "failed", failureMessages: [`AssertionError: ${"x".repeat(5000)}`],
+      })) }],
+    };
+    const result = classifyTestOutput(JSON.stringify(report), 1, "green", ["AC-1"]);
+    expect(result.failures).toHaveLength(8);
+    expect(result.failuresOmitted).toBe(2);
+    expect(result.failures![0]!.message.length).toBeLessThanOrEqual(601);
+  });
+  it("keeps the tail of a failed command's output, relative to the check root", () => {
+    const output = `${"noise\n".repeat(1000)}${root}/src/answer.ts(3,7): error TS2322: Type 'string' is not assignable to type 'number'.`;
+    const digest = outputDigest(output, root);
+    expect(digest.failures).toHaveLength(1);
+    expect(digest.failures![0]!.test).toBe("command output");
+    expect(digest.failures![0]!.message.length).toBeLessThanOrEqual(1501);
+    expect(digest.failures![0]!.message).toMatch(/src\/answer\.ts\(3,7\): error TS2322.*$/);
+    expect(digest.failures![0]!.message).not.toContain(root.replaceAll("\\", "/"));
+    expect(outputDigest("  \n")).toEqual({});
   });
 });
 

@@ -63,7 +63,7 @@ import {
   authorSchemaForStation,
 } from "./providers.ts";
 import { instructions, instructionsForFingerprint, rubric, stationPrompt } from "./prompts.ts";
-import { buildContext, planPathCheck, publishReviewContext, targetPaths } from "./context.ts";
+import { buildContext, carriedAttempt, planPathCheck, publishReviewContext, targetPaths } from "./context.ts";
 import { discoveryPolicy, preparePlanContext } from "./discovery.ts";
 import { runSpecialists, specialistPolicyVersion } from "./specialists.ts";
 import { runFileProposals } from "./file-proposals.ts";
@@ -852,6 +852,8 @@ export class Kitchen {
       if (docs.includes(station)) delete state.preparation;
       const record = this.record(revision?.runId);
       if (pending?.status === "awaiting-input") record.authorSession = pending.authorSession;
+      const previousAttempt = carriedAttempt(pending);
+      if (previousAttempt) record.previousAttempt = previousAttempt;
       record.metrics = metrics;
       metrics.station = station;
       metrics.runId = record.runId;

@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { buildContext, planPathCheck, publishReviewContext, targetPaths } from "../src/context.ts";
+import { buildContext, carriedAttempt, planPathCheck, publishReviewContext, targetPaths } from "../src/context.ts";
 import { instructionsForFingerprint, stationPrompt } from "../src/prompts.ts";
 import type {
   AuthorOutput,
@@ -328,5 +328,63 @@ describe("station-specific context", () => {
     expect(context.match(/NEW FILE src\/result\.ts/g)).toHaveLength(1);
     expect(context).not.toContain("DIFF (source only; documents appear above)");
     expect(context.match(/EXACT PUBLICATION PREVIEW/g)).toHaveLength(1);
+  });
+});
+
+describe("evidence from the candidate a rerun replaces", () => {
+  const failing = {
+    id: "answer-unit", required: true, status: "failed", reason: "Required GREEN was not established.",
+    total: 1, failed: 1, evidence: "C:/evidence/check-answer-unit.json", evidenceHashes: { a: "b" },
+    failures: [{ test: "AC-1 returns 42", message: "AssertionError: expected 0 to be 42", location: "src/answer.test.ts:6:54" }],
+  };
+  const candidate = (patch: Partial<StationRecord>): StationRecord =>
+    ({ ...record("candidate"), runId: "previous-run", status: "awaiting-approval", ...patch });
+  it("carries failing checks with their digests, without evidence paths or passing checks", () => {
+    const passing = { id: "regression", required: true, status: "passed", total: 3, failed: 0 };
+    expect(carriedAttempt(candidate({ checks: [failing, passing] }))).toEqual({
+      runId: "previous-run",
+      status: "awaiting-approval",
+      checks: [{
+        id: "answer-unit", required: true, status: "failed", reason: "Required GREEN was not established.",
+        total: 1, failed: 1, failures: failing.failures, failuresOmitted: undefined,
+      }],
+    });
+  });
+  it("carries the runner error of a candidate that failed validation", () => {
+    expect(carriedAttempt(candidate({ status: "failed", error: "Change outside accepted plan: src/other.ts" })))
+      .toEqual({ runId: "previous-run", status: "failed", error: "Change outside accepted plan: src/other.ts", checks: [] });
+  });
+  it("carries nothing for a clean candidate, approved or stale work, or review-only objections", () => {
+    expect(carriedAttempt(undefined)).toBeUndefined();
+    expect(carriedAttempt(candidate({}))).toBeUndefined();
+    expect(carriedAttempt(candidate({
+      findings: [{ id: "R-1", rule: "AC-1", blocking: true, evidence: "opinion", consequence: "c", resolution: "r" }],
+    }))).toBeUndefined();
+    expect(carriedAttempt(candidate({ status: "approved", checks: [failing] }))).toBeUndefined();
+    expect(carriedAttempt(candidate({ status: "stale", checks: [failing] }))).toBeUndefined();
+    const manual = { id: "manual-visual", required: true, status: "unverified", reason: "Observation missing." };
+    expect(carriedAttempt(candidate({ checks: [manual] }))).toBeUndefined();
+  });
+  it("keeps the earlier evidence across a question pause or a run that produced no candidate", () => {
+    const earlier = { runId: "earlier-run", status: "awaiting-approval" as const, checks: [] };
+    expect(carriedAttempt(candidate({ status: "awaiting-input", previousAttempt: earlier }))).toBe(earlier);
+    const { output: _output, ...withoutOutput } = candidate({ status: "failed", error: "Provider timed out", previousAttempt: earlier });
+    expect(carriedAttempt(withoutOutput)).toBe(earlier);
+  });
+  it("shows the carried evidence to the station that is running again", async () => {
+    const { root, state } = fixture();
+    state.stations.implementation = {
+      ...candidate({ status: "running", checks: [] }),
+      previousAttempt: carriedAttempt(candidate({ checks: [failing] })),
+    };
+    for (const compact of [true, false]) {
+      const context = await buildContext(state, "implementation", root, compact);
+      const section = context.split("PREVIOUS CANDIDATE FAILURES")[1]!.split("\n\n")[0]!;
+      expect(section).toContain("previous-run");
+      expect(section).toContain("AssertionError: expected 0 to be 42");
+      expect(section).toContain("src/answer.test.ts:6:54");
+      expect(section).not.toContain("check-answer-unit.json");
+    }
+    expect(await buildContext(state, "plan", root, true)).not.toContain("PREVIOUS CANDIDATE FAILURES");
   });
 });

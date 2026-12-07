@@ -41,10 +41,15 @@ export function featureSummary(
         `[${finding.blocking ? "blocking" : "advisory"}] ${finding.id}: ${finding.evidence}`,
         `Resolution: ${finding.resolution}`,
       );
-    for (const check of record.checks)
+    for (const check of record.checks) {
       lines.push(
         `Check ${check.id}: ${check.status}${check.reason ? ` — ${check.reason}` : ""}`,
       );
+      for (const failure of check.failures?.slice(0, 3) ?? [])
+        lines.push(`  - ${failure.test}: ${failure.message.split(/\r?\n/, 1)[0]}${failure.location ? ` (${failure.location})` : ""}`);
+      const more = (check.failures?.length ?? 0) - 3 + (check.failuresOmitted ?? 0);
+      if (more > 0) lines.push(`  - ${more} more failure(s) in ${check.evidence ?? "the check evidence"}`);
+    }
     if (record.status === "awaiting-input") {
       lines.push("Human answers are required before this station can finish.");
       for (const question of record.output?.questions ?? []) {

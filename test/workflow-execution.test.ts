@@ -302,6 +302,40 @@ it("blocks approval when required GREEN still fails", async () => {
     ).rejects.toThrow(/failures/i);
   });
 
+it("shows the rerun author why the replaced candidate failed its checks", async () => {
+    const setup = fixture();
+    await acceptDocs(setup.kitchen);
+    await setup.kitchen.run("answer", "unit-tests");
+    await setup.kitchen.approve("answer", "unit-tests", { actor: "chef" });
+    let implementationCalls = 0;
+    const kitchen = new Kitchen({
+      root: setup.root,
+      github: setup.gateway,
+      provider: async (request) => {
+        const output = await setup.provider(request);
+        if (request.role === "author" && request.station === "implementation" &&
+          "files" in output && implementationCalls++ === 0)
+          output.files = [];
+        return output;
+      },
+    });
+    const failed = await kitchen.run("answer", "implementation");
+    const check = failed.stations.implementation!.checks.find((c) => c.status === "failed")!;
+    expect(check.failures).toEqual([{ test: "AC-1 returns 42", message: "AssertionError: expected 0 to be 42" }]);
+    const fixed = await kitchen.run("answer", "implementation");
+    const prompts = setup.calls
+      .filter((call) => call.station === "implementation" && call.role === "author")
+      .map((call) => call.prompt);
+    expect(prompts).toHaveLength(2);
+    expect(prompts[0]).not.toContain("PREVIOUS CANDIDATE FAILURES");
+    const section = prompts[1]!.split("PREVIOUS CANDIDATE FAILURES")[1]!.split("\n\n")[0]!;
+    expect(section).toContain(failed.stations.implementation!.runId);
+    expect(section).toContain("AC-1 returns 42");
+    expect(section).toContain("AssertionError: expected 0 to be 42");
+    expect(fixed.stations.implementation!.previousAttempt?.runId).toBe(failed.stations.implementation!.runId);
+    await kitchen.approve("answer", "implementation", { actor: "chef" });
+  });
+
 it("detects altered executable evidence after acceptance", async () => {
     const setup = fixture();
     await acceptDocs(setup.kitchen);
