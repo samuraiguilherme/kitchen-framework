@@ -4,6 +4,6 @@ export const coreTests = [
   "approval-fingerprint", "checks", "config", "deepseek-retry", "doctor", "domain", "evaluate",
   "manual-checks", "metrics", "product-agent", "progress", "product-claims", "product-contracts",
   "provider-executable", "provider-progress", "providers",
-  "rad-regressions", "readiness", "repair", "replay", "test-plan", "test-environment",
+  "rad-regressions", "readiness", "repair", "replay", "review-value", "test-plan", "test-environment",
   "timings", "token-budget", "usage",
 ].map(name => `test/${name}.test.ts`);

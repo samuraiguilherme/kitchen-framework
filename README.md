@@ -129,6 +129,29 @@ The local approval record binds the validated artifact, upstream approvals, poli
 
 To dispute a reviewer finding, create a JSON object mapping its finding ID to your evidence-based reason, then use `approve --resolutions <file> --actor <name>`. This records your disagreement. Confirmed blockers require correction and a new run. Profile/coverage/scope failures cannot be waived. `--minutes` records review effort in the report.
 
+### Is the reviewer worth it?
+
+Every reviewed candidate gets one decision, recorded in `.kitchen/features/<feature>/review-outcomes.jsonl`. The decision is approved (by you or the product agent), revised (rerun with feedback), rejected (rerun without it), or invalidated (it went stale first). `kitchen review-value` sets those decisions against the review findings and the cost of review calls:
+
+```powershell
+kitchen review-value
+kitchen review-value answer --station implementation --json
+```
+
+For each station:
+
+- **caught**: candidates with a blocking review finding that were rerun instead of approved. The bracketed number counts those where nothing else blocked approval (no runner finding, no failed required check). In those cases the review alone changed the outcome.
+- **overridden**: candidates approved despite a blocking review finding, which you disputed through `--resolutions`.
+- **clean**: candidates where review raised no blocker.
+
+The cost column adds up the review calls' reported cost; calls without a reported cost show as unpriced. Once a station has five decided candidates, the report gives a one-line signal for each station:
+
+- if review caught nothing, it suggests turning `reviewEnabled` off;
+- if approvers overrode review more often than they acted on it, it points at the rubric or the reviewer model;
+- otherwise, it reports the cost per catch.
+
+Candidates reviewed before the ledger existed count only if they are still current in `state.json`; earlier replaced candidates show as unrecorded.
+
 ## Tests before feature code
 
 The unit-tests station runs accepted test files and approved minimal interface scaffolds in a detached worktree at the original pinned base. Existing production code is not copied from the candidate. Dependencies can be restored with a configured offline, frozen pnpm install; missing packages are infrastructure failures, never RED.

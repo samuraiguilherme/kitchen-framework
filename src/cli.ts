@@ -21,6 +21,7 @@ import {
 } from "./product-commands.ts";
 import { readTimings, renderTimings } from "./timings.ts";
 import { readUsage, renderUsage } from "./usage.ts";
+import { readReviewValue, renderReviewValue } from "./review-value.ts";
 import type { FeatureState, Station } from "./types.ts";
 
 const usage = `Local Development Kitchen
@@ -35,6 +36,7 @@ const usage = `Local Development Kitchen
   kitchen report <feature> [--output <path>]
   kitchen timings <feature> [--json]
   kitchen usage [<feature>] [--station <s>] [--since <iso-date>] [--json]
+  kitchen review-value [<feature>] [--station <s>] [--json]
   kitchen evaluate <station> [--labels <json>] [--live]
   kitchen evaluate <product-answer|product-assess|product-acceptance> [--station <s>] [--dataset <json>] [--labels <json>] [--repeats <n>] [--live]
   kitchen publish <feature> --preview
@@ -108,7 +110,7 @@ async function main(): Promise<void> {
   const [command, feature, selected] = positionals;
   if (![
     "init", "doctor", "evaluate", "start", "prepare", "run", "approve",
-    "status", "report", "timings", "usage", "publish", "product", "autopilot",
+    "status", "report", "timings", "usage", "review-value", "publish", "product", "autopilot",
   ].includes(command!))
     throw new Error("Unknown command.\n" + usage);
   if (values.base !== undefined && command !== "init")
@@ -297,6 +299,11 @@ async function main(): Promise<void> {
     }
     if (command === "product") {
       await productCommand(positionals.slice(1));
+      return;
+    }
+    if (command === "review-value") {
+      const report = readReviewValue(root, { feature, station: values.station === undefined ? undefined : station(values.station) });
+      console.log(values.json ? JSON.stringify(report, null, 2) : renderReviewValue(report));
       return;
     }
     if (!feature) throw new Error("Feature name required.");

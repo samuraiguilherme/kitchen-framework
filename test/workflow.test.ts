@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { Kitchen } from "../src/kitchen.ts";
+import { readReviewValue } from "../src/review-value.ts";
 import { documents, git, fixture, acceptDocs, acceptDocsAfterStart } from "./workflow-fixture.ts";
 
 describe("station workflow approval", () => {
@@ -199,6 +200,36 @@ it("blocks approval on opted-in intent review findings", async () => {
     await expect(
       kitchen.approve("answer", "intent", { actor: "chef" }),
     ).rejects.toThrow(/blocking findings/);
+  });
+
+it("records how each reviewed candidate was decided for the review value report", async () => {
+    const setup = fixture(0, { intent: { reviewEnabled: true } });
+    const kitchen = new Kitchen({
+      root: setup.root,
+      github: setup.gateway,
+      provider: async (request) =>
+        request.role === "review"
+          ? {
+              summary: "Outcome needs clarification",
+              findings: [{
+                id: "intent-outcome", rule: "outcome", blocking: true,
+                evidence: "No recipient", consequence: "Ambiguous", resolution: "Name the recipient",
+              }],
+            }
+          : setup.provider(request),
+    });
+    await kitchen.start("answer", { request: "Return 42." });
+    const first = (await kitchen.run("answer", "intent")).stations.intent!.runId;
+    const second = (await kitchen.run("answer", "intent", { feedback: "Name the recipient." })).stations.intent!.runId;
+    await kitchen.approve("answer", "intent", { actor: "chef", resolutions: { "intent-outcome": "The caller is the recipient." } });
+    const ledger = readFileSync(path.join(setup.root, ".kitchen/features/answer/review-outcomes.jsonl"), "utf8")
+      .trim().split("\n").map((line) => JSON.parse(line));
+    expect(ledger.map((entry) => [entry.runId, entry.decision, entry.disputed])).toEqual([
+      [first, "revised", []],
+      [second, "approved", ["intent-outcome"]],
+    ]);
+    const intent = readReviewValue(setup.root, { feature: "answer" }).stations[0]!;
+    expect(intent).toMatchObject({ station: "intent", reviewed: 2, decided: 2, caught: 1, caughtAlone: 1, overridden: 1 });
   });
 
 it("marks an edited accepted artifact and its dependents stale", async () => {

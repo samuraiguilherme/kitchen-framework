@@ -27,6 +27,7 @@ import {
 import { baseBranch, loadConfig, productEnabled, proposalGroupsFor, repairAttemptsFor } from "./config.ts";
 import { failureScore, failureSignature, restoreFiles, snapshotFiles, unrepairable, type FileSnapshot } from "./repair.ts";
 import { revisionStall } from "./progress.ts";
+import { recordReviewOutcome, replacedDecision } from "./review-value.ts";
 import { ProductRuntime } from "./product-runtime.ts";
 import { matchesAny } from "./product-authority.ts";
 import type { CandidateFile } from "./product-agent.ts";
@@ -847,6 +848,8 @@ export class Kitchen {
           pending.status === "stale" ? "invalidated"
             : revision ? "agent-revised"
               : options.feedback?.trim() ? "revised" : "rejected");
+      const replaced = replacedDecision(pending, { agentRevision: Boolean(revision), feedback: options.feedback });
+      if (replaced) recordReviewOutcome(this.storage.directory(feature), station, pending!, replaced);
       if (options.feedback?.trim() && !revision)
         state.conversation.push({
           role: "operator",
@@ -2057,6 +2060,7 @@ export class Kitchen {
     };
     record.status = "approved";
     this.storage.save(state);
+    recordReviewOutcome(this.storage.directory(feature), station, record, "approved");
     return state;
   }
   private unitTestCheckpointFiles(state: FeatureState): string[] {
@@ -2176,6 +2180,7 @@ export class Kitchen {
       };
       record.status = "approved";
       this.product.recordOutcome(state, station, record, intent.path === "product" ? "agent-approved" : "approved");
+      recordReviewOutcome(this.storage.directory(state.feature), station, record, intent.path === "product" ? "agent-approved" : "approved");
     }
   }
   // Completes or abandons approval intents that have no terminal event,
@@ -2710,6 +2715,8 @@ export class Kitchen {
         const previous = state.stations.publish;
         if (previous && this.product.active(state))
           this.product.recordOutcome(state, "publish", previous, previous.status === "stale" ? "invalidated" : "rejected");
+        const replaced = replacedDecision(previous, {});
+        if (replaced) recordReviewOutcome(dir, "publish", previous!, replaced);
         const record = this.record();
         const metrics = runMetrics();
         const started = performance.now();
