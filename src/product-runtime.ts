@@ -17,7 +17,7 @@ import path from "node:path";
 import { DecisionStore, foldDecisions, idempotencyKey, type EffectiveDecision } from "./product-decisions.ts";
 import { effectiveConversation, exposureFor, relevantView, viewChanges, visibleDecisions, type ViewContext } from "./product-view.ts";
 import type { Storage } from "./storage.ts";
-import type { DecisionEntry, FeatureEvent, ProductQuestion, ProductStationState, SupportLevel } from "./product-types.ts";
+import type { DecisionEntry, FeatureEvent, ProductQuestion, ProductStationState, RevisionProgress, SupportLevel } from "./product-types.ts";
 import type { Config, ConversationEntry, FeatureState, Finding, Provider, RunMetrics, Station, StationRecord } from "./types.ts";
 
 const now = () => new Date().toISOString();
@@ -374,6 +374,7 @@ export class ProductRuntime {
         product.revisions.items[event.revisionId as string] ??= {
           verdictId: event.verdictId as string, status: "pending", candidateRunId: event.candidateRunId as string,
           candidateFingerprint: event.candidateFingerprint as string, feedback: event.feedback as string,
+          ...(event.progress ? { progress: event.progress as RevisionProgress } : {}),
         };
         product.revisions.count = events.filter((other) => other.type === "revision-requested" && other.station === station).length;
       } else if (event.type === "revision-started") {

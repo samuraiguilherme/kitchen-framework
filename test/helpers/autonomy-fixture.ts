@@ -29,6 +29,8 @@ export interface AutonomyOptions {
   questions?: (request: Request, count: number) => Array<{ id: string; text: string }>;
   maxRevisions?: number;
   pinned?: boolean;
+  // Adjusts a station author's candidate; count is that station's author call number.
+  authorOutput?: (output: Record<string, unknown>, count: number, request: Request) => void;
 }
 
 // A product-active feature where every station is set to "product" with
@@ -86,6 +88,11 @@ export function autonomyFixture(options: AutonomyOptions = {}) {
       const questions = options.questions?.(request, count) ?? [];
       if (questions.length)
         return { summary: "Need input", questions, document: null, files: [], allowedPaths: [], checks: [], unitTestFiles: [], scaffoldFiles: [] };
+      if (options.authorOutput) {
+        const output = await setup.provider(request) as Record<string, unknown>;
+        options.authorOutput(output, count, request);
+        return output;
+      }
     }
     return setup.provider(request);
   };

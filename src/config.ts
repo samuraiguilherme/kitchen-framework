@@ -228,7 +228,7 @@ export function loadConfig(
     const product = config.product;
     if (!isRecord(product as unknown)) throw new Error("product must be an object.");
     const unknown = Object.keys(product).filter(
-      (key) => !["enabled", "author", "verifier", "maxQuestionRounds", "maxRevisions", "storeLockTimeoutMs", "analysisTiming", "shadowSampleRate", "models"].includes(key),
+      (key) => !["enabled", "author", "verifier", "maxQuestionRounds", "maxRevisions", "autopilotLimits", "storeLockTimeoutMs", "analysisTiming", "shadowSampleRate", "models"].includes(key),
     );
     if (unknown.length) throw new Error(`Unknown product settings: ${unknown.join(", ")}.`);
     if (product.analysisTiming !== undefined && !["run", "decision", "approval"].includes(product.analysisTiming))
@@ -249,6 +249,15 @@ export function loadConfig(
     if (product.maxRevisions !== undefined &&
       (!Number.isInteger(product.maxRevisions) || product.maxRevisions < 0 || product.maxRevisions > 10))
       throw new Error("product.maxRevisions must be an integer from 0 to 10.");
+    if (product.autopilotLimits !== undefined) {
+      const limits = product.autopilotLimits as unknown;
+      if (!isRecord(limits) || Object.keys(limits).some((key) => !["costUsd", "tokens"].includes(key)))
+        throw new Error("product.autopilotLimits accepts costUsd and tokens.");
+      if (limits.costUsd !== undefined && (typeof limits.costUsd !== "number" || !(limits.costUsd > 0) || !Number.isFinite(limits.costUsd)))
+        throw new Error("product.autopilotLimits.costUsd must be a positive number.");
+      if (limits.tokens !== undefined && (!Number.isInteger(limits.tokens) || (limits.tokens as number) < 1))
+        throw new Error("product.autopilotLimits.tokens must be a positive integer.");
+    }
     if (product.storeLockTimeoutMs !== undefined &&
       (!Number.isFinite(product.storeLockTimeoutMs) || product.storeLockTimeoutMs < 100 || product.storeLockTimeoutMs > 600000))
       throw new Error("product.storeLockTimeoutMs must be between 100ms and 10 minutes.");

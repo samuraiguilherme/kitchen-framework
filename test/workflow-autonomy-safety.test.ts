@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from "vitest";
-import { appendFileSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { autopilot } from "../src/autopilot.ts";
 import { setFaultHook } from "../src/faults.ts";
@@ -254,6 +254,100 @@ describe("recoverable revisions", () => {
     const setup = await reviseSetup({ maxRevisions: 0 });
     expect((await autopilot(setup.kitchen, "answer")).halt).toMatchObject({ reason: "revision-cap", station: "intent" });
   }, 60000);
+
+  const alwaysRevise = (feedback: (count: number) => string) => {
+    let count = 0;
+    return () => ({ verdict: "revise", feedback: feedback(++count), rationale: "Still missing.", claims: [] });
+  };
+
+  it("halts when a revision leaves the candidate unchanged, before the revision cap", async () => {
+    // The fixture author returns the same intent document every time.
+    const setup = await reviseSetup({
+      maxRevisions: 5,
+      acceptance: alwaysRevise((count) => count === 1 ? "Mention that callers always get 42." : "Describe the error cases."),
+    });
+    const result = await autopilot(setup.kitchen, "answer", { until: "intent" });
+    expect(result.steps).toEqual(["run intent", "revise intent", "run intent", "revise intent"]);
+    expect(result.halt).toMatchObject({
+      reason: "revision-stalled", station: "intent",
+      detail: expect.stringMatching(/^The last revision produced the same candidate it was asked to change\./),
+      next: "kitchen approve answer intent --actor <name>",
+    });
+    expect(result.state.product!.stations.intent!.revisions.count).toBe(1);
+    const requested = setup.events().filter((event) => event.type === "revision-requested");
+    expect(requested).toHaveLength(1);
+    expect(requested[0]!.progress).toMatchObject({ content: expect.stringMatching(/^[0-9a-f]{64}$/), problems: "[]" });
+  }, 90000);
+
+  it("halts when the agent repeats its request against a changed candidate", async () => {
+    const setup = await reviseSetup({
+      maxRevisions: 5,
+      acceptance: alwaysRevise((count) => count === 1
+        ? "Mention that callers always get 42 and explain the rounding rule."
+        : "Please mention that callers always get 42, and explain the rounding rule."),
+      authorOutput: (output, count, request) => {
+        if (request.station === "intent") output.document = `${output.document as string}\nDraft ${count}.\n`;
+      },
+    });
+    const result = await autopilot(setup.kitchen, "answer", { until: "intent" });
+    expect(result.halt).toMatchObject({
+      reason: "revision-stalled", station: "intent",
+      detail: expect.stringMatching(/^The product agent asked for the same changes again/),
+    });
+    expect(result.state.product!.stations.intent!.revisions.count).toBe(1);
+  }, 90000);
+
+  it("keeps revising while each revision changes the candidate and the request moves on", async () => {
+    const setup = await reviseSetup({
+      maxRevisions: 2,
+      acceptance: alwaysRevise((count) => ["Mention that callers always get 42.", "Describe the error cases.", "Name the caller roles."][count - 1] ?? "Add examples."),
+      authorOutput: (output, count, request) => {
+        if (request.station === "intent") output.document = `${output.document as string}\nDraft ${count}.\n`;
+      },
+    });
+    const result = await autopilot(setup.kitchen, "answer", { until: "intent" });
+    expect(result.halt).toMatchObject({ reason: "revision-cap", station: "intent" });
+    expect(result.state.product!.stations.intent!.revisions.count).toBe(2);
+  }, 90000);
+
+  it("halts before the next step once the feature reaches its usage limit", async () => {
+    const setup = await reviseSetup();
+    const runs = path.join(setup.root, ".kitchen/features/answer/runs/earlier-run");
+    mkdirSync(runs, { recursive: true });
+    writeFileSync(path.join(runs, "metrics.json"), JSON.stringify({
+      runId: "earlier-run", station: "intent", startedAt: "2026-12-01T00:00:00.000Z",
+      providers: [
+        { station: "intent", role: "author", attempt: "author", durationMs: 1, reportedCostUsd: 0.4,
+          usage: { input_tokens: 900, cache_creation_input_tokens: 100, cache_read_input_tokens: 50000, output_tokens: 200 } },
+        { station: "intent", role: "review", attempt: "review", durationMs: 1,
+          usage: { input_tokens: 500, output_tokens: 100 } },
+      ],
+    }));
+    const progress: string[] = [];
+    const underLimit = await autopilot(setup.kitchen, "answer", {
+      until: "intent", limits: { costUsd: 5, tokens: 100000 }, onProgress: (message) => progress.push(message),
+    });
+    expect(underLimit.status).toBe("until-reached");
+    expect(progress.filter((message) => message.includes("reported no cost"))).toHaveLength(1);
+    const setup2 = await reviseSetup();
+    const runs2 = path.join(setup2.root, ".kitchen/features/answer/runs/earlier-run");
+    mkdirSync(runs2, { recursive: true });
+    writeFileSync(path.join(runs2, "metrics.json"), readFileSync(path.join(runs, "metrics.json")));
+    const configFile = path.join(setup2.root, "kitchen.config.json");
+    const config = JSON.parse(readFileSync(configFile, "utf8"));
+    config.product.autopilotLimits = { tokens: 1800 };
+    writeFileSync(configFile, JSON.stringify(config));
+    const halted = await autopilot(setup2.kitchen, "answer", { until: "intent" });
+    expect(halted.steps).toEqual([]);
+    expect(halted.halt).toMatchObject({
+      reason: "budget-reached", station: "intent",
+      detail: "The feature has used 1,800 billable tokens; the autopilot limit is 1,800.",
+      next: "kitchen usage answer",
+    });
+    // The invocation's own limit overrides the configured one.
+    const raised = await autopilot(setup2.kitchen, "answer", { until: "intent", limits: { tokens: 1000000 } });
+    expect(raised.status).toBe("until-reached");
+  }, 120000);
 
   it.each(["revision:after-requested", "revision:after-started", "revision:before-completed"])(
     "a crash at %s resumes without recounting or duplicating feedback",

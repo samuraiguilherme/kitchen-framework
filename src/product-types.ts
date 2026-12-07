@@ -12,6 +12,8 @@ export interface ProductConfig {
   maxQuestionRounds?: number;
   // Autonomous revisions per station before autopilot halts for a human.
   maxRevisions?: number;
+  // Feature-wide usage at which autopilot halts before its next step.
+  autopilotLimits?: AutopilotLimits;
   storeLockTimeoutMs?: number;
   // When candidate analysis (extraction, assessment) and the blind verdict
   // run on human- and shadow-mode stations. Product-mode stations always use
@@ -233,6 +235,21 @@ export interface RevisionItem {
   candidateFingerprint: string;
   feedback: string;
   reason?: string;
+  // The candidate this revision was asked to change (absent on older events).
+  progress?: RevisionProgress;
+}
+// Runner-observable state of a candidate, compared across revisions.
+export interface RevisionProgress {
+  // Hash of the candidate content the product agent judged.
+  content: string;
+  // Signature of failing required checks ("[]" when none fail).
+  problems: string;
+}
+export interface AutopilotLimits {
+  // Reported provider cost across all of the feature's runs.
+  costUsd?: number;
+  // Uncached input, cache-write and output tokens across all of the feature's runs.
+  tokens?: number;
 }
 export interface ProductStationState {
   epoch: number;

@@ -2,7 +2,7 @@
 // lose coverage. Keep OS/process/network tests out of the edit-time core lane.
 export const coreTests = [
   "approval-fingerprint", "checks", "config", "deepseek-retry", "doctor", "domain", "evaluate",
-  "manual-checks", "metrics", "product-agent", "product-claims", "product-contracts",
+  "manual-checks", "metrics", "product-agent", "progress", "product-claims", "product-contracts",
   "provider-executable", "provider-progress", "providers",
   "rad-regressions", "readiness", "repair", "replay", "test-plan", "test-environment",
   "timings", "token-budget", "usage",

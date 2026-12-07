@@ -30,7 +30,7 @@ const usage = `Local Development Kitchen
   kitchen run <feature> <station> [--feedback-file <path>] [--observations <json>] [--force]
   kitchen prepare <feature> --preparation <json>
   kitchen approve <feature> <station> --actor <name> [--resolutions <json>] [--minutes <n>] [--expect-run <id>]
-  kitchen autopilot <feature> [--until <station>] [--json]
+  kitchen autopilot <feature> [--until <station>] [--max-cost-usd <n>] [--max-tokens <n>] [--json]
   kitchen status <feature>
   kitchen report <feature> [--output <path>]
   kitchen timings <feature> [--json]
@@ -94,6 +94,8 @@ async function main(): Promise<void> {
       "reveal-shadow": { type: "boolean" },
       export: { type: "string" },
       until: { type: "string" },
+      "max-cost-usd": { type: "string" },
+      "max-tokens": { type: "string" },
       "expect-run": { type: "string" },
       since: { type: "string" },
       force: { type: "boolean" },
@@ -299,8 +301,19 @@ async function main(): Promise<void> {
     }
     if (!feature) throw new Error("Feature name required.");
     if (command === "autopilot") {
+      const limit = (flag: "max-cost-usd" | "max-tokens", integer: boolean) => {
+        const text = values[flag];
+        if (text === undefined) return undefined;
+        const value = Number(text);
+        if (!text.trim() || !(value > 0) || !Number.isFinite(value) || (integer && !Number.isInteger(value)))
+          throw new Error(`--${flag} must be a positive ${integer ? "integer" : "number"}.`);
+        return value;
+      };
+      const costUsd = limit("max-cost-usd", false);
+      const tokens = limit("max-tokens", true);
       const result = await autopilot(kitchen, feature, {
         until: values.until === undefined ? undefined : station(values.until),
+        limits: { ...(costUsd !== undefined ? { costUsd } : {}), ...(tokens !== undefined ? { tokens } : {}) },
         signal: controller.signal,
         onProgress: (message) => console.error(message),
         invocation,

@@ -1,6 +1,10 @@
+import { loadConfig } from "./config.ts";
 import { hash, stationOrder } from "./domain.ts";
 import type { Kitchen } from "./kitchen.ts";
+import type { AutopilotLimits } from "./product-types.ts";
+import { budgetReached, unenforcedCostLimit } from "./progress.ts";
 import type { FeatureState, Station } from "./types.ts";
+import { readUsage, type UsageTotals } from "./usage.ts";
 
 // kitchen autopilot: drives a product-active feature through its stations.
 // It never holds the feature lock: every step is a public, locked Kitchen
@@ -14,6 +18,8 @@ export type HaltReason =
   | "needs-manual-observation"
   | "needs-preparation"
   | "revision-cap"
+  | "revision-stalled"
+  | "budget-reached"
   | "failed"
   | "publish-blocked"
   | "publish-abandoned"
@@ -46,6 +52,15 @@ type Action =
 // The first station that is not approved; publish last.
 export function currentStation(state: FeatureState): Station | undefined {
   return stationOrder.find((station) => state.stations[station]?.status !== "approved");
+}
+
+// Usage across all of the feature's runs; a feature with no runs has none.
+function featureUsage(kitchen: Kitchen, feature: string): UsageTotals | undefined {
+  try {
+    return readUsage(kitchen.root, { feature }).totals;
+  } catch {
+    return undefined;
+  }
 }
 
 function digest(kitchen: Kitchen, state: FeatureState): string {
@@ -119,7 +134,15 @@ export function decide(kitchen: Kitchen, state: FeatureState, invocation = "kitc
 export async function autopilot(
   kitchen: Kitchen,
   feature: string,
-  options: { until?: Station; signal?: AbortSignal; onProgress?: (message: string) => void; maxSteps?: number; invocation?: string } = {},
+  options: {
+    until?: Station;
+    signal?: AbortSignal;
+    onProgress?: (message: string) => void;
+    maxSteps?: number;
+    invocation?: string;
+    // Overrides product.autopilotLimits for this invocation.
+    limits?: AutopilotLimits;
+  } = {},
 ): Promise<AutopilotResult> {
   const steps: string[] = [];
   let state = await kitchen.status(feature);
@@ -127,6 +150,9 @@ export async function autopilot(
     throw new Error("Autopilot needs a product-active feature: enable product support and pin a product authority.");
   await kitchen.setAutopilot(feature, { halt: undefined });
   let previous: string | undefined;
+  const limits: AutopilotLimits = { ...loadConfig(kitchen.root).product?.autopilotLimits, ...options.limits };
+  const limited = limits.costUsd !== undefined || limits.tokens !== undefined;
+  let warned = false;
   const stop = async (halt: AutopilotHalt): Promise<AutopilotResult> => {
     state = await kitchen.setAutopilot(feature, { halt });
     options.onProgress?.(`Autopilot halted: ${halt.reason}${halt.station ? ` at ${halt.station}` : ""}.`);
@@ -145,6 +171,19 @@ export async function autopilot(
     const action = decide(kitchen, state, options.invocation);
     if (action.kind === "done") return { status: "done", steps, state };
     if (action.kind === "halt") return stop(action.halt);
+    // Checked before each step, so a step that starts under the limit may end over it.
+    const usage = limited ? featureUsage(kitchen, feature) : undefined;
+    if (usage) {
+      const reached = budgetReached(usage, limits);
+      if (reached)
+        return stop({ reason: "budget-reached", station, detail: reached,
+          next: `${options.invocation ?? "kitchen"} usage ${feature}` });
+      const unenforced = warned ? undefined : unenforcedCostLimit(usage, limits);
+      if (unenforced) {
+        warned = true;
+        options.onProgress?.(`Autopilot: ${unenforced}`);
+      }
+    }
     const label = "station" in action ? `${action.kind} ${action.station}` : action.kind;
     steps.push(label);
     options.onProgress?.(`Autopilot: ${label}.`);
@@ -161,6 +200,12 @@ export async function autopilot(
         const result = await kitchen.requestRevision(feature, action.station, action.expected);
         if (result.outcome === "autonomy-unavailable") return stop({ reason: "needs-approval", station: action.station, detail: result.reason });
         if (result.outcome === "cap-reached") return stop({ reason: "revision-cap", station: action.station, detail: result.reason });
+        if (result.outcome === "stalled")
+          return stop({
+            reason: "revision-stalled", station: action.station,
+            detail: `${result.reason} Approve the candidate or rerun the station with your own --feedback-file.`,
+            next: `${options.invocation ?? "kitchen"} approve ${feature} ${action.station} --actor <name>`,
+          });
         // requested and already-pending resume next step; candidate-changed redispatches.
         if (result.outcome === "candidate-changed") previous = undefined;
       } else if (action.kind === "preview") await kitchen.publish(feature, { ...io, preview: true });

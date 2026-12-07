@@ -26,6 +26,7 @@ import {
 } from "./domain.ts";
 import { baseBranch, loadConfig, productEnabled, proposalGroupsFor, repairAttemptsFor } from "./config.ts";
 import { failureScore, failureSignature, restoreFiles, snapshotFiles, unrepairable, type FileSnapshot } from "./repair.ts";
+import { revisionStall } from "./progress.ts";
 import { ProductRuntime } from "./product-runtime.ts";
 import { matchesAny } from "./product-authority.ts";
 import type { CandidateFile } from "./product-agent.ts";
@@ -1172,7 +1173,7 @@ export class Kitchen {
     feature: string,
     station: Station,
     expected: { runId: string; fingerprint: string; verdictId: string },
-  ): Promise<{ outcome: "requested" | "already-pending" | "candidate-changed" | "autonomy-unavailable" | "cap-reached"; revisionId?: string; reason?: string }> {
+  ): Promise<{ outcome: "requested" | "already-pending" | "candidate-changed" | "autonomy-unavailable" | "cap-reached" | "stalled"; revisionId?: string; reason?: string }> {
     return this.locked(feature, async () => {
       const state = await this.status(feature);
       if (!this.product.active(state)) return { outcome: "autonomy-unavailable", reason: "The feature is not product-active." };
@@ -1197,11 +1198,21 @@ export class Kitchen {
       if (!feedback) return { outcome: "autonomy-unavailable", reason: "The revise verdict gave no feedback." };
       if (station === "unit-tests" && state.testsFirstCommit && !/AC-\d+/.test(feedback))
         return { outcome: "autonomy-unavailable", reason: "Revising accepted tests needs feedback that cites an AC-n requirement." };
+      // A revision that changed nothing the runner can observe will not be
+      // fixed by asking again: hand the station to a human instead.
+      const progress = {
+        content: hash(JSON.stringify(await this.productCandidate(state, station, record))),
+        problems: failureSignature(record.checks),
+      };
+      const produced = Object.values(product.revisions.items)
+        .find((item) => item.status === "completed" && item.runId === record.runId);
+      const stall = revisionStall(produced, progress, feedback);
+      if (stall) return { outcome: "stalled", reason: stall };
       const cap = loadConfig(this.root).product?.maxRevisions ?? 2;
       if (product.revisions.count >= cap) return { outcome: "cap-reached", reason: `${product.revisions.count} of ${cap} revisions used.` };
       this.product.events(state).append({
         type: "revision-requested", key: `revision-requested:${revisionId}`, station, revisionId, verdictId: verdict.verdictId,
-        candidateRunId: record.runId, candidateFingerprint: expected.fingerprint, feedback,
+        candidateRunId: record.runId, candidateFingerprint: expected.fingerprint, feedback, progress,
       });
       fault("revision:after-requested");
       this.product.project(state);

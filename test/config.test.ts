@@ -318,6 +318,18 @@ describe("machine-local Kitchen configuration", () => {
       .toThrow(/repair.maxAttempts/);
   });
 
+  it("validates autopilot usage limits", () => {
+    const limits = { costUsd: 2.5, tokens: 400000 };
+    expect(loadConfig(fixture({ product: { autopilotLimits: limits } })).product?.autopilotLimits).toEqual(limits);
+    const invalid = (autopilotLimits: unknown) => () => loadConfig(fixture({ product: { autopilotLimits } }));
+    expect(invalid({ dollars: 1 })).toThrow(/accepts costUsd and tokens/);
+    expect(invalid(true)).toThrow(/accepts costUsd and tokens/);
+    for (const costUsd of [0, -1, "2", Infinity])
+      expect(invalid({ costUsd })).toThrow(/costUsd must be a positive number/);
+    for (const tokens of [0, 1.5, "1000"])
+      expect(invalid({ tokens })).toThrow(/tokens must be a positive integer/);
+  });
+
   it("validates and merges per-feature proposal assignments", () => {
     const groups = [["src/one.ts"], ["src/two.ts"]];
     const root = fixture({ stations: { implementation: { proposalGroups: { first: groups, second: groups } } } },

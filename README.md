@@ -299,6 +299,18 @@ It also stops, saying why and what to run next, for anything that needs you:
 - runner preparation
 - a repeated failure
 - a blocked or conflicting publication
+- a stalled revision (see below)
+- a usage limit (see below)
+
+**Stalled revisions.** Before asking for another revision of a candidate that came from the agent's own previous revision, autopilot checks whether that revision changed anything it can observe. It stops (`revision-stalled`) when the revision produced the same candidate, when the new request mostly repeats the last one (80% or more of its distinct words), or when the same required checks still fail. These checks come before the `maxRevisions` cap, so a stuck station stops early instead of using up its revisions. Revisions recorded before this check existed are not judged.
+
+**Usage limits.** Set `product.autopilotLimits` to stop autopilot (`budget-reached`) before its next step once the feature's total usage reaches a limit:
+
+```json
+{ "product": { "autopilotLimits": { "costUsd": 5, "tokens": 2000000 } } }
+```
+
+`costUsd` counts provider-reported cost; calls that report no cost (often Codex) are not counted, and autopilot warns once when that happens. `tokens` counts uncached input, cache-write and output tokens, excluding cheap cache reads, so it bounds every provider. Usage covers all of the feature's runs, human-started ones included, as `kitchen usage <feature>` reports. The check runs before each step, so the step that crosses the limit finishes. `kitchen autopilot --max-cost-usd <n> --max-tokens <n>` overrides either limit for one invocation.
 
 Fix it and run `kitchen autopilot` again. Each step is a separate locked command, so you can act in between: a human approval always works, in any mode, and `kitchen approve --expect-run <id>` makes sure you approve the candidate you reviewed.
 
