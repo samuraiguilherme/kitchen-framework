@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { loadConfig } from "../src/config.ts";
+import { loadConfig, repairAttemptsFor } from "../src/config.ts";
 import { stationOrder } from "../src/domain.ts";
 
 function fixture(shared: unknown, local?: unknown) {
@@ -301,6 +301,21 @@ describe("machine-local Kitchen configuration", () => {
     expect(loadConfig(root).stations).toEqual({ spec: { specialistsEnabled: false }, verify: { specialistsEnabled: true } });
     expect(() => loadConfig(fixture({ stations: { plan: { specialistsEnabled: true } } }))).toThrow(/only for spec, test-plan, and verify/);
     expect(() => loadConfig(fixture({ stations: { spec: { specialistsEnabled: "true" } } }))).toThrow(/specialistsEnabled must be a boolean/);
+  });
+
+  it("validates the implementation repair limit and leaves repair off by default", () => {
+    expect(repairAttemptsFor(loadConfig(fixture({})), "implementation")).toBe(0);
+    const root = fixture({ stations: { implementation: { repair: { maxAttempts: 1 } } } },
+      { stations: { implementation: { repair: { maxAttempts: 3 } } } });
+    expect(repairAttemptsFor(loadConfig(root), "implementation")).toBe(3);
+    expect(repairAttemptsFor(loadConfig(root), "verify")).toBe(0);
+    expect(() => loadConfig(fixture({ stations: { "unit-tests": { repair: { maxAttempts: 1 } } } })))
+      .toThrow(/only for implementation/);
+    for (const maxAttempts of [0, 4, 1.5, "2"])
+      expect(() => loadConfig(fixture({ stations: { implementation: { repair: { maxAttempts } } } })))
+        .toThrow(/repair.maxAttempts must be an integer from 1 to 3/);
+    expect(() => loadConfig(fixture({ stations: { implementation: { repair: true } } })))
+      .toThrow(/repair.maxAttempts/);
   });
 
   it("validates and merges per-feature proposal assignments", () => {

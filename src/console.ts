@@ -50,6 +50,9 @@ export function featureSummary(
       const more = (check.failures?.length ?? 0) - 3 + (check.failuresOmitted ?? 0);
       if (more > 0) lines.push(`  - ${more} more failure(s) in ${check.evidence ?? "the check evidence"}`);
     }
+    if (record.repair && record.repair.attempts.length > 1)
+      for (const attempt of record.repair.attempts)
+        lines.push(`Repair ${attempt.attempt === 0 ? "initial" : `pass ${attempt.attempt}`}: ${attempt.outcome}, ${attempt.failing} failing${attempt.files.length ? `; files: ${attempt.files.join(", ")}` : ""}${attempt.detail ? ` (${attempt.detail.split(/\r?\n/, 1)[0]})` : ""}`);
     if (record.status === "awaiting-input") {
       lines.push("Human answers are required before this station can finish.");
       for (const question of record.output?.questions ?? []) {

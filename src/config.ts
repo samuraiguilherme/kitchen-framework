@@ -26,6 +26,12 @@ function mergeRole(
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   value !== null && typeof value === "object" && !Array.isArray(value);
 
+/** Most runner repair passes one implementation run may make. */
+export const maxRepairAttempts = 3;
+/** The configured repair limit, or 0 when the station does not repair. */
+export function repairAttemptsFor(config: Config, station: Station): number {
+  return station === "implementation" ? config.stations.implementation?.repair?.maxAttempts ?? 0 : 0;
+}
 export function proposalGroupsFor(config: Config, station: Station, feature: string): ProposalGroups | undefined {
   const groups = config.stations[station]?.proposalGroups;
   return groups && Object.hasOwn(groups, feature) ? groups[feature] || undefined : undefined;
@@ -180,6 +186,13 @@ export function loadConfig(
         throw new Error("Specialist analysis is supported only for spec, test-plan, and verify.");
       if (typeof pair.specialistsEnabled !== "boolean")
         throw new Error(`Station ${station} specialistsEnabled must be a boolean.`);
+    }
+    if (pair?.repair !== undefined) {
+      if (station !== "implementation")
+        throw new Error("Runner repair is supported only for implementation.");
+      if (!isRecord(pair.repair) || !Number.isInteger(pair.repair.maxAttempts) ||
+        pair.repair.maxAttempts < 1 || pair.repair.maxAttempts > maxRepairAttempts)
+        throw new Error(`Station implementation repair.maxAttempts must be an integer from 1 to ${maxRepairAttempts}.`);
     }
     if (pair?.proposalGroups !== undefined) {
       if (!isProposalStation(station))

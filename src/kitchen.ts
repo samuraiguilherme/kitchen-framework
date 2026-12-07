@@ -24,7 +24,8 @@ import {
   stationOrder,
   validateFeature,
 } from "./domain.ts";
-import { baseBranch, loadConfig, productEnabled, proposalGroupsFor } from "./config.ts";
+import { baseBranch, loadConfig, productEnabled, proposalGroupsFor, repairAttemptsFor } from "./config.ts";
+import { failureScore, failureSignature, restoreFiles, snapshotFiles, unrepairable, type FileSnapshot } from "./repair.ts";
 import { ProductRuntime } from "./product-runtime.ts";
 import { matchesAny } from "./product-authority.ts";
 import type { CandidateFile } from "./product-agent.ts";
@@ -83,6 +84,8 @@ import type { PreparationInput } from "./preparation.ts";
 import { execute } from "./process.ts";
 import type {
   Approval,
+  CheckDefinition,
+  CheckResult,
   AuthorOutput,
   PullRequest,
   FeatureState,
@@ -91,6 +94,7 @@ import type {
   ManualObservation,
   Provider,
   ProviderMetrics,
+  RepairAttempt,
   Station,
   StationRecord,
   RunMetrics,
@@ -258,6 +262,7 @@ export class Kitchen {
             : undefined,
         specialistsEnabled: stationConfig?.specialistsEnabled === true ? true : undefined,
         proposalGroups: proposalGroupsFor(config, station, state.feature),
+        repairAttempts: repairAttemptsFor(config, station) || undefined,
       },
       profiles: [
         "test-plan",
@@ -983,7 +988,7 @@ export class Kitchen {
         // Human- and shadow-mode analysis may wait for a human decision
         // (product.analysisTiming); see deferredProductAnalysis.
         const analyzeNow = productActive && this.product.analysisPlan(state, station, record.runId).timing === "run";
-        if (analyzeNow && station !== "verify") {
+        const assessCandidate = async () => {
           const candidate = await this.productCandidate(state, station, record);
           await timed(
             metrics,
@@ -992,9 +997,16 @@ export class Kitchen {
             options.onProgress,
           );
           this.storage.save(state);
-        }
+        };
+        // With runner repair, the product reads the candidate repair settles on.
+        const repairAttempts = repairAttemptsFor(config, station);
+        if (analyzeNow && station !== "verify" && !repairAttempts) await assessCandidate();
         let checkedSource: string | undefined;
-        if (station === "unit-tests") {
+        if (repairAttempts) {
+          checkedSource = await this.repairImplementation(state, record, runDir, options, call, repairAttempts);
+          this.storage.save(state);
+          if (analyzeNow) await assessCandidate();
+        } else if (station === "unit-tests") {
           await timed(
             metrics,
             "baseline unit checks",
@@ -1611,6 +1623,151 @@ export class Kitchen {
     }
     if (station === "implementation")
       record.artifactFiles = contract.allowedPaths;
+  }
+  /**
+   * Runs the implementation's automated checks, then gives the author up to
+   * `limit` more passes while required checks fail with evidence a code
+   * change can address. Each pass sees the failure digest of the candidate
+   * before it and keeps its check evidence in `repair-<n>/`. Repair stops
+   * when checks pass, a pass leaves the same failures, a pass makes results
+   * worse (its files are restored), the author asks questions or proposes
+   * nothing acceptable, or the limit is reached. Manual observations run
+   * once, on the final candidate. Returns the checked source fingerprint.
+   */
+  private async repairImplementation(
+    state: FeatureState,
+    record: StationRecord,
+    runDir: string,
+    options: RunOptions,
+    call: (role: "author" | "review", suffix?: string) => Promise<unknown>,
+    limit: number,
+  ): Promise<string> {
+    const config = loadConfig(this.root);
+    const metrics = options.metrics;
+    const definitions = this.contracts(state).checks;
+    const manual = (definition: CheckDefinition) => config.profiles[definition.profile]?.kind === "manual";
+    const source = () => sourceFingerprint(state.worktree, state.feature);
+    const runChecks = async (
+      selected: CheckDefinition[],
+      dir: string,
+      phase: string,
+      interactive: boolean,
+    ): Promise<CheckResult[]> => {
+      if (!selected.length) return [];
+      const before = await source();
+      const checks = await timed(metrics, phase, () => executeChecks({
+        definitions: selected,
+        profiles: config.profiles,
+        root: state.worktree,
+        runDir: dir,
+        fingerprint: before,
+        green: true,
+        signal: options.signal,
+        ...(interactive ? { observations: options.observations, ask: options.ask } : {}),
+      }), options.onProgress);
+      if ((await source()) !== before)
+        throw new Error("Checks changed candidate source; review the diff and rerun.");
+      return checks;
+    };
+    const automated = definitions.filter((definition) => !manual(definition));
+    let checks = await runChecks(automated, runDir, "required checks", false);
+    const files = new Map((record.output?.files ?? []).map((change) => [change.path, change]));
+    const attempts: RepairAttempt[] = [
+      { attempt: 0, outcome: "initial", failing: failureScore(checks), files: [...files.keys()] },
+    ];
+    const carried = record.previousAttempt;
+    let stopReason = "";
+    try {
+      for (let attempt = 1; ; attempt++) {
+        const failing = failureScore(checks);
+        const blocked = unrepairable(checks);
+        if (!failing) {
+          stopReason = attempt === 1 ? "required checks passed; no repair needed" : "required checks passed";
+          break;
+        }
+        if (blocked.length) {
+          stopReason = `${blocked.map((check) => check.id).join(", ")} failed for a reason a code change cannot address`;
+          break;
+        }
+        if (attempt > limit) {
+          stopReason = `repair limit of ${limit} reached`;
+          break;
+        }
+        if (options.signal?.aborted) throw new Error("Station cancelled.");
+        options.onProgress?.(`Implementation repair ${attempt}/${limit}: ${failing} failing.`);
+        record.previousAttempt = carriedAttempt({
+          ...record, status: "awaiting-approval", runId: `${record.runId}/attempt-${attempt - 1}`, checks,
+        });
+        const stop = (outcome: RepairAttempt["outcome"], reason: string, detail?: string, proposed: string[] = []) => {
+          attempts.push({ attempt, outcome, failing, files: proposed, ...(detail ? { detail } : {}) });
+          stopReason = reason;
+        };
+        let output: AuthorOutput;
+        try {
+          output = validateAuthorOutput(await call("author", `-repair-${attempt}`), "implementation");
+        } catch (error) {
+          if (options.signal?.aborted) throw error;
+          stop("rejected", `repair ${attempt} returned no usable response`, (error instanceof Error ? error.message : String(error)));
+          break;
+        }
+        const proposed = output.files.map((change) => change.path);
+        if (output.questions.length) {
+          stop("questions", `repair ${attempt} asked questions; rerun the station to answer them`,
+            output.questions.map((question) => question.text).join(" | "));
+          break;
+        }
+        if (!proposed.length) {
+          stop("no-changes", `repair ${attempt} proposed no changes`, output.summary);
+          break;
+        }
+        let snapshot: FileSnapshot = [];
+        try {
+          snapshot = snapshotFiles(state.worktree, proposed);
+          await this.applyOutput(state, "implementation", output, record);
+        } catch (error) {
+          restoreFiles(state.worktree, snapshot);
+          stop("rejected", `repair ${attempt} was rejected: ${(error instanceof Error ? error.message : String(error))}`, undefined, proposed);
+          break;
+        }
+        const checksDir = path.join(runDir, `repair-${attempt}`);
+        let next: CheckResult[];
+        try {
+          next = await runChecks(automated, checksDir, `repair ${attempt} checks`, false);
+        } catch (error) {
+          restoreFiles(state.worktree, snapshot);
+          throw error;
+        }
+        const score = failureScore(next);
+        if (score > failing || unrepairable(next).length) {
+          restoreFiles(state.worktree, snapshot);
+          if ((await source()) !== checks.find((check) => check.sourceFingerprint)?.sourceFingerprint)
+            throw new Error("The candidate checked before repair could not be restored. Review the worktree and rerun.");
+          attempts.push({ attempt, outcome: "reverted", failing: score, files: proposed, checksDir });
+          stopReason = `repair ${attempt} made results worse (${failing} → ${score} failing); its files were restored`;
+          break;
+        }
+        for (const change of output.files) files.set(change.path, change);
+        record.output = { ...output, files: [...files.values()] };
+        record.summary = output.summary;
+        attempts.push({ attempt, outcome: "accepted", failing: score, files: proposed, checksDir });
+        const stalled = score > 0 && failureSignature(next) === failureSignature(checks);
+        checks = next;
+        if (stalled) {
+          stopReason = `repair ${attempt} left the same failures`;
+          break;
+        }
+      }
+    } finally {
+      record.previousAttempt = carried;
+    }
+    const manualChecks = await runChecks(definitions.filter(manual), runDir, "manual checks", true);
+    const results = [...checks, ...manualChecks];
+    record.checks.push(...definitions.flatMap((definition) => results.filter((check) => check.id === definition.id)));
+    record.repair = { attempts, stopReason };
+    const passes = attempts.length - 1;
+    if (passes) record.summary += `\nRunner repair: ${passes} pass${passes === 1 ? "" : "es"}; ${stopReason}.`;
+    writeFileSync(path.join(runDir, "repair.json"), JSON.stringify(record.repair, null, 2));
+    return await source();
   }
   private validateScaffold(change: FileChange): void {
     const source = ts.createSourceFile(

@@ -178,6 +178,24 @@ station clears the current preparation registration while retaining its artifact
 
 Implementation proposals that rewrite approved unit tests are rejected before any proposed file is written. To revise accepted tests, return to `unit-tests` with `--feedback "AC-2: <requirement-based reason>"`, run any enabled independent review and accept again. Revised tests run at the original base; the original checkpoint stays recorded and revision commits are listed separately. Implementation and verification must run again.
 
+### Runner repair at implementation (opt-in)
+
+By default, an implementation candidate that fails its checks waits for you to rerun it. With runner repair, the same run gives the author up to `maxAttempts` more passes (1 to 3), each with the failure digest of the candidate before it:
+
+```json
+{ "stations": { "implementation": { "repair": { "maxAttempts": 2 } } } }
+```
+
+Only failing required checks drive a repair. Review findings never do, and failures a code change cannot address (such as failed dependency setup) stop it. Each pass applies its files, and its checks run again into the run's `repair-<n>/` evidence directory. Repair stops when:
+
+- required checks pass
+- a pass leaves exactly the same failures
+- a pass makes results worse; its files are restored and the earlier candidate is kept
+- the author asks questions, proposes nothing, or proposes something the runner rejects (such as rewriting approved tests or leaving the approved scope); the earlier candidate is kept
+- the limit is reached
+
+Manual observations, product analysis and independent review all run once, on the candidate repair settles on. The run's `repair.json`, the station summary and `kitchen run` output list each pass and why repair stopped. Human approval and every gate are unchanged. Each pass is an extra author call, so check the cost with `kitchen usage`. Changing the setting invalidates existing implementation approvals.
+
 ## Product agent (opt-in)
 
 The product agent answers the questions station authors raise, on behalf of the product owner, so a feature can move forward without a person answering every question. It answers only from a committed product brief and recorded decisions. Anything it cannot support goes to a human as usual. Station approvals stay human. The design and later phases (evaluation, shadow verdicts, autonomous approval, autopilot) are in [docs/design/product-agent.md](docs/design/product-agent.md).

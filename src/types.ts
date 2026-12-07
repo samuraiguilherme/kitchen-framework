@@ -230,6 +230,8 @@ export interface Config {
         reviewEnabled?: boolean;
         specialistsEnabled?: boolean;
         proposalGroups?: Record<string, ProposalGroups | false>;
+        // implementation only: bounded author passes driven by failing checks.
+        repair?: RepairConfig;
       }
     >
   >;
@@ -276,6 +278,29 @@ export interface StationRecord {
   escalations?: Array<{ questionKey: string; text: string; reason: string }>;
   // Runner evidence from the candidate this run replaces, shown to its author.
   previousAttempt?: PreviousAttempt;
+  repair?: RepairRecord;
+}
+export interface RepairConfig {
+  maxAttempts: number;
+}
+export type RepairOutcome =
+  | "initial"
+  | "accepted"
+  | "reverted"
+  | "rejected"
+  | "questions"
+  | "no-changes";
+export interface RepairAttempt {
+  attempt: number;
+  outcome: RepairOutcome;
+  failing: number;
+  files: string[];
+  checksDir?: string;
+  detail?: string;
+}
+export interface RepairRecord {
+  attempts: RepairAttempt[];
+  stopReason: string;
 }
 export interface PreviousAttempt {
   runId: string;
