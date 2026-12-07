@@ -228,8 +228,37 @@ it("records how each reviewed candidate was decided for the review value report"
       [first, "revised", []],
       [second, "approved", ["intent-outcome"]],
     ]);
+    expect(ledger[0]).toMatchObject({ feedback: "Name the recipient.", findings: [{ resolution: "Name the recipient" }] });
+    expect(ledger[1]).toMatchObject({ reasons: { "intent-outcome": "The caller is the recipient." } });
+    expect(ledger[1].feedback).toBeUndefined();
     const intent = readReviewValue(setup.root, { feature: "answer" }).stations[0]!;
     expect(intent).toMatchObject({ station: "intent", reviewed: 2, decided: 2, caught: 1, caughtAlone: 1, overridden: 1 });
+  });
+
+it("adds active promoted lessons to the prompts of the stations and roles they name", async () => {
+    const setup = fixture(0, { intent: { reviewEnabled: true } });
+    mkdirSync(path.join(setup.root, "docs/kitchen"), { recursive: true });
+    writeFileSync(path.join(setup.root, "docs/kitchen/lessons.md"), [
+      "# Engineering lessons",
+      "- L-1 [intent] (author): Name who receives the outcome. (from LC-0123abcd, rule outcome, 2 features; promoted by chef on 2026-12-07)",
+      "- L-2 [intent,spec] (review): Do not ask for a recipient of a pure function.",
+      "- L-3 [intent] (author) retired by chef on 2026-12-07: Retired lesson.",
+      "- L-4 [plan] (both): Plan lesson.",
+    ].join("\n"));
+    const state = await setup.kitchen.start("answer", { request: "Return 42." });
+    await setup.kitchen.run("answer", "intent");
+    const prompt = (role: string) => setup.calls.find((call) => call.station === "intent" && call.role === role)!.prompt;
+    expect(prompt("author")).toContain("ENGINEERING LESSONS (human-promoted");
+    expect(prompt("author")).toContain("- L-1: Name who receives the outcome.\n");
+    expect(prompt("review")).toContain("- L-2: Do not ask for a recipient of a pure function.");
+    for (const role of ["author", "review"])
+      for (const absent of ["Retired lesson", "Plan lesson", "LC-0123abcd"]) expect(prompt(role)).not.toContain(absent);
+    expect(prompt("author")).not.toContain("L-2:");
+    const runId = (await setup.kitchen.status("answer")).stations.intent!.runId;
+    const metrics = JSON.parse(readFileSync(path.join(setup.root, ".kitchen/features/answer/runs", runId, "metrics.json"), "utf8"));
+    expect(metrics.lessons).toEqual({ author: ["L-1"], review: ["L-2"] });
+    expect(metrics.promptBytes.find((entry: { role: string }) => entry.role === "author").sections["ENGINEERING LESSONS"]).toBeGreaterThan(0);
+    expect(state.worktree).not.toBe(setup.root);
   });
 
 it("marks an edited accepted artifact and its dependents stale", async () => {

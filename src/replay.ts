@@ -10,6 +10,7 @@ import { cliProvider, parseProviderOutput, validateAuthorOutput, validateReviewO
 import { validateCheckPlan } from "./checks.ts";
 import { normalizeTestPlan } from "./test-plan.ts";
 import { parseDeepSeekOutput } from "./deepseek.ts";
+import { activeLessons, lessonsSection } from "./lessons.ts";
 import type { Config, FeatureState, Provider, ProviderMetrics, RoleConfig, Station } from "./types.ts";
 
 export interface ReplayManifest {
@@ -85,7 +86,9 @@ export async function captureReplay(options: { evidence: string; project: string
   const config = loadConfig(root);
   const selected = config.stations[station as Station]?.[role] ?? config.providers[role];
   const before = await sourceSnapshot(worktree, feature);
-  const context = await buildContext(state, station, root, compactContext(selected), { persist: false });
+  const built = await buildContext(state, station, root, compactContext(selected), { persist: false });
+  const lessons = activeLessons(root, station as Station, role);
+  const context = lessons.length ? `${built}\n\n${lessonsSection(lessons)}` : built;
   const current = stationPrompt(state, station, role, context, "", config.stations[station as Station]?.reviewEnabled, compactContext(selected));
   mkdirSync(path.join(output, "source"), { recursive: true });
   for (const file of await sourceFiles(worktree, feature)) {

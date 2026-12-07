@@ -73,10 +73,22 @@ describe("reviewed candidate outcomes", () => {
     });
     expect(reviewOutcome(f.directory, "spec", candidate, "approved", "t")).toEqual({
       at: "t", station: "spec", runId: "r1", decision: "approved",
-      findings: [{ id: "R-1", rule: "AC-1", blocking: true }, { id: "R-2", rule: "AC-1", blocking: false }],
-      disputed: ["R-1"], otherBlockers: 2,
+      findings: [{ id: "R-1", rule: "AC-1", blocking: true, resolution: "r" }, { id: "R-2", rule: "AC-1", blocking: false }],
+      disputed: ["R-1"], reasons: { "R-1": "wrong" }, otherBlockers: 2,
     });
     expect(reviewOutcome(f.directory, "spec", record("not-reviewed"), "approved")).toBeUndefined();
+  });
+
+  it("keeps bounded lesson material: the reviewer's fix and the human's revision feedback", () => {
+    const { feature } = project();
+    const f = feature("answer");
+    f.run("r1", "spec", [{ ...finding("R-1", true), resolution: `Name\nthe   recipient. ${"x".repeat(400)}` }]);
+    const outcome = reviewOutcome(f.directory, "spec", record("r1"), "revised", "t", "  Name the\nrecipient.  ")!;
+    expect(outcome.findings[0]!.resolution).toMatch(/^Name the recipient\. x+…$/);
+    expect(outcome.findings[0]!.resolution).toHaveLength(301);
+    expect(outcome.feedback).toBe("Name the recipient.");
+    expect(outcome.reasons).toBeUndefined();
+    expect(reviewOutcome(f.directory, "spec", record("r1"), "rejected", "t", "   ")!.feedback).toBeUndefined();
   });
 
   it("names how a replaced candidate was decided", () => {

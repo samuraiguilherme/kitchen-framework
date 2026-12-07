@@ -152,6 +152,40 @@ The cost column adds up the review calls' reported cost; calls without a reporte
 
 Candidates reviewed before the ledger existed count only if they are still current in `state.json`; earlier replaced candidates show as unrecorded.
 
+### Engineering lessons
+
+A review blocker that keeps coming back in feature after feature is something the author could have been told up front. Each recorded outcome also keeps three things, all bounded:
+
+- the reviewer's proposed resolution for each blocking finding;
+- your reasons for any finding you disputed;
+- the revision feedback that replaced the candidate.
+
+`kitchen lessons` groups blocking review findings by station and rubric rule. Any group that appears in at least two features becomes a **candidate**, with its citations (feature, run, finding, decision) and examples of that material:
+
+```powershell
+kitchen lessons
+kitchen lessons --station implementation --min-features 3
+```
+
+A candidate is suggested for the author when review blockers under that rule were mostly acted on. It is suggested for the reviewer when approvers mostly disputed them.
+
+Nothing reaches a prompt until you write the lesson yourself and promote it:
+
+```powershell
+kitchen lessons promote LC-1a2b3c4d --text "Handle empty inputs explicitly; return [] rather than throwing." --actor chef
+kitchen lessons promote LC-5e6f7a8b --text "Logging format is owned by the platform team; do not flag it." --role review --stations implementation,verify --actor chef
+kitchen lessons retire L-3 --actor chef --reason "now in the rubric"
+```
+
+Promotion has a few rules:
+
+- **Where lessons go.** Promotion appends one line to `docs/kitchen/lessons.md` in the project root, as `- L-n [stations] (author|review|both): lesson (from LC-…; promoted by …)`. Review and commit that file like the product brief. Hand-written lines in the same format work too, and other lines are ignored.
+- **Who sees them.** Active lessons go into the prompts of the stations and roles they name, from the next run, including features already in flight. They come with a note that accepted documents, the rubric and runner evidence take precedence.
+- **Limits.** Each lesson is one line of at most 300 characters. Each station's author or reviewer carries at most 8 active lessons, so the context stays small. Promoting a ninth asks you to retire one first.
+- **Retiring.** A retired lesson leaves every prompt, and its candidate is not proposed again.
+
+Each run's `metrics.json` records which lessons each role carried (`lessons`), and the size of the `ENGINEERING LESSONS` section is counted in `promptBytes`. Lessons change prompts, not approvals: promoting one does not make existing approvals stale. Only reviewed stations produce candidates, because the evidence comes from review outcomes.
+
 ## Tests before feature code
 
 The unit-tests station runs accepted test files and approved minimal interface scaffolds in a detached worktree at the original pinned base. Existing production code is not copied from the candidate. Dependencies can be restored with a configured offline, frozen pnpm install; missing packages are infrastructure failures, never RED.

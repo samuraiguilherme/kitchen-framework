@@ -67,6 +67,7 @@ import {
 } from "./providers.ts";
 import { instructions, instructionsForFingerprint, rubric, stationPrompt } from "./prompts.ts";
 import { buildContext, carriedAttempt, planPathCheck, publishReviewContext, targetPaths } from "./context.ts";
+import { activeLessons, lessonsSection } from "./lessons.ts";
 import { discoveryPolicy, preparePlanContext } from "./discovery.ts";
 import { runSpecialists, specialistPolicyVersion } from "./specialists.ts";
 import { runFileProposals } from "./file-proposals.ts";
@@ -522,6 +523,13 @@ export class Kitchen {
     const candidatePaths = state.stations.plan?.output?.allowedPaths ?? [];
     if (station === "plan" && role === "review" && options.contextOverride === undefined && candidatePaths.length)
       context += `\n\n${planPathCheck(state.worktree, candidatePaths)}`;
+    // Human-promoted lessons from earlier features, read from the project
+    // root so a newly promoted lesson applies to features already in flight.
+    const lessons = activeLessons(this.root, station, role);
+    if (lessons.length) {
+      context += `\n\n${lessonsSection(lessons)}`;
+      if (options.metrics) (options.metrics.lessons ??= {})[role] = lessons.map((lesson) => lesson.id);
+    }
     const specialistsEnabled = role === "author" && isSpecialistStation(station) &&
       config.stations[station]?.specialistsEnabled === true;
     let specialistContext = "";
@@ -849,7 +857,8 @@ export class Kitchen {
             : revision ? "agent-revised"
               : options.feedback?.trim() ? "revised" : "rejected");
       const replaced = replacedDecision(pending, { agentRevision: Boolean(revision), feedback: options.feedback });
-      if (replaced) recordReviewOutcome(this.storage.directory(feature), station, pending!, replaced);
+      if (replaced) recordReviewOutcome(this.storage.directory(feature), station, pending!, replaced,
+        replaced === "revised" ? options.feedback : undefined);
       if (options.feedback?.trim() && !revision)
         state.conversation.push({
           role: "operator",

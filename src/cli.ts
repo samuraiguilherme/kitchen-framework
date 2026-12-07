@@ -22,6 +22,7 @@ import {
 import { readTimings, renderTimings } from "./timings.ts";
 import { readUsage, renderUsage } from "./usage.ts";
 import { readReviewValue, renderReviewValue } from "./review-value.ts";
+import { promoteLesson, readLessonsReport, renderLessons, retireLesson } from "./lessons.ts";
 import type { FeatureState, Station } from "./types.ts";
 
 const usage = `Local Development Kitchen
@@ -37,6 +38,9 @@ const usage = `Local Development Kitchen
   kitchen timings <feature> [--json]
   kitchen usage [<feature>] [--station <s>] [--since <iso-date>] [--json]
   kitchen review-value [<feature>] [--station <s>] [--json]
+  kitchen lessons [--station <s>] [--min-features <n>] [--json]
+  kitchen lessons promote <LC-id> --text <lesson> --actor <name> [--stations <a,b>] [--role <author|review|both>]
+  kitchen lessons retire <L-n> --actor <name> [--reason <text>]
   kitchen evaluate <station> [--labels <json>] [--live]
   kitchen evaluate <product-answer|product-assess|product-acceptance> [--station <s>] [--dataset <json>] [--labels <json>] [--repeats <n>] [--live]
   kitchen publish <feature> --preview
@@ -101,6 +105,9 @@ async function main(): Promise<void> {
       "expect-run": { type: "string" },
       since: { type: "string" },
       force: { type: "boolean" },
+      text: { type: "string" },
+      role: { type: "string" },
+      "min-features": { type: "string" },
     },
   });
   if (values.help || !positionals.length) {
@@ -110,7 +117,7 @@ async function main(): Promise<void> {
   const [command, feature, selected] = positionals;
   if (![
     "init", "doctor", "evaluate", "start", "prepare", "run", "approve",
-    "status", "report", "timings", "usage", "review-value", "publish", "product", "autopilot",
+    "status", "report", "timings", "usage", "review-value", "lessons", "publish", "product", "autopilot",
   ].includes(command!))
     throw new Error("Unknown command.\n" + usage);
   if (values.base !== undefined && command !== "init")
@@ -304,6 +311,28 @@ async function main(): Promise<void> {
     if (command === "review-value") {
       const report = readReviewValue(root, { feature, station: values.station === undefined ? undefined : station(values.station) });
       console.log(values.json ? JSON.stringify(report, null, 2) : renderReviewValue(report));
+      return;
+    }
+    if (command === "lessons") {
+      // positionals: lessons [promote|retire] [<id>]
+      const print = (value: unknown, text: string) => console.log(values.json ? JSON.stringify(value, null, 2) : text);
+      if (feature === "promote") {
+        const result = promoteLesson(root, selected ?? "", {
+          actor: values.actor, text: values.text, stations: list(values.stations), role: values.role,
+        });
+        print(result, `${result.line}\nAppended to ${result.file}. Review and commit it; it reaches ${result.lesson.stations.join(", ")} prompts from the next run.`);
+      } else if (feature === "retire") {
+        const result = retireLesson(root, selected ?? "", { actor: values.actor, reason: values.reason });
+        print(result, `${result.line}\nUpdated ${result.file}. Review and commit it.`);
+      } else if (feature === undefined) {
+        const minFeatures = values["min-features"] === undefined ? undefined : Number(values["min-features"]);
+        if (minFeatures !== undefined && (!Number.isInteger(minFeatures) || minFeatures < 1))
+          throw new Error("--min-features must be a positive integer.");
+        const report = readLessonsReport(root, {
+          station: values.station === undefined ? undefined : station(values.station), minFeatures,
+        });
+        print(report, renderLessons(report, invocation));
+      } else throw new Error("Unknown lessons command.\n" + usage);
       return;
     }
     if (!feature) throw new Error("Feature name required.");

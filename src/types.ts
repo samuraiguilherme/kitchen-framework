@@ -129,6 +129,8 @@ export interface RunMetrics {
   providers: ProviderMetrics[];
   discoveryCache?: { hits: number; misses: number };
   productAnalysisCache?: { hits: number; misses: number };
+  // Promoted engineering lessons each role's prompt carried.
+  lessons?: Partial<Record<"author" | "review", string[]>>;
   sourceSnapshots?: Array<{
     phase: string;
     fileCount: number;

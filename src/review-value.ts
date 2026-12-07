@@ -23,15 +23,24 @@ export interface ReviewOutcome {
   station: Station;
   runId: string;
   decision: ReviewDecision;
-  findings: Array<{ id: string; rule: string; blocking: boolean }>;
+  // Blocking findings keep the reviewer's proposed resolution (bounded) as lesson material.
+  findings: Array<{ id: string; rule: string; blocking: boolean; resolution?: string }>;
   // Review finding IDs the approver disputed.
   disputed: string[];
+  // The approver's reasons for those disputes (bounded).
+  reasons?: Record<string, string>;
   // Runner findings and failing required checks that also blocked approval.
   otherBlockers: number;
+  // Human revision feedback that replaced the candidate (bounded).
+  feedback?: string;
 }
 
 const settled = new Set(["passed", "expected-red", "not-applicable"]);
 const ledgerFile = (featureDirectory: string) => path.join(featureDirectory, "review-outcomes.jsonl");
+const clip = (text: string, limit: number) => {
+  const flat = text.replace(/\s+/g, " ").trim();
+  return flat.length > limit ? `${flat.slice(0, limit)}…` : flat;
+};
 
 /** The independent review's findings for a run, or undefined when it was not reviewed. */
 export function reviewFindings(featureDirectory: string, runId: string): Finding[] | undefined {
@@ -51,20 +60,27 @@ export function reviewOutcome(
   record: StationRecord,
   decision: ReviewDecision,
   at = new Date().toISOString(),
+  feedback?: string,
 ): ReviewOutcome | undefined {
   const findings = reviewFindings(featureDirectory, record.runId);
   if (!findings) return undefined;
   const ids = new Set(findings.map((finding) => finding.id));
+  const resolutions = record.approval?.resolutions ?? {};
+  const disputed = Object.keys(resolutions).filter((id) => ids.has(id));
   return {
     at,
     station,
     runId: record.runId,
     decision,
-    findings: findings.map(({ id, rule, blocking }) => ({ id, rule, blocking })),
-    disputed: Object.keys(record.approval?.resolutions ?? {}).filter((id) => ids.has(id)),
+    findings: findings.map(({ id, rule, blocking, resolution }) => ({
+      id, rule, blocking, ...(blocking && resolution?.trim() ? { resolution: clip(resolution, 300) } : {}),
+    })),
+    disputed,
+    ...(disputed.length ? { reasons: Object.fromEntries(disputed.map((id) => [id, clip(resolutions[id]!, 300)])) } : {}),
     otherBlockers:
       record.findings.filter((finding) => finding.blocking && !ids.has(finding.id)).length +
       record.checks.filter((check) => check.required && !settled.has(check.status)).length,
+    ...(feedback?.trim() ? { feedback: clip(feedback, 1000) } : {}),
   };
 }
 
@@ -74,9 +90,10 @@ export function recordReviewOutcome(
   station: Station,
   record: StationRecord,
   decision: ReviewDecision,
+  feedback?: string,
 ): void {
   try {
-    const outcome = reviewOutcome(featureDirectory, station, record, decision);
+    const outcome = reviewOutcome(featureDirectory, station, record, decision, undefined, feedback);
     if (outcome) appendFileSync(ledgerFile(featureDirectory), `${JSON.stringify(outcome)}\n`);
   } catch {
     // A missing measurement must not undo an approval or a rerun.
@@ -131,7 +148,8 @@ export interface ReviewValueReport {
 /** Decided candidates needed before the report suggests anything. */
 export const minimumDecided = 5;
 
-function readLedger(featureDirectory: string, warnings: string[]): Map<string, ReviewOutcome> {
+/** Each reviewed run's recorded fate: an approval is final, otherwise the latest decision wins. */
+export function readReviewOutcomes(featureDirectory: string, warnings: string[] = []): Map<string, ReviewOutcome> {
   const outcomes = new Map<string, ReviewOutcome>();
   if (!existsSync(ledgerFile(featureDirectory))) return outcomes;
   for (const line of readFileSync(ledgerFile(featureDirectory), "utf8").split(/\r?\n/)) {
@@ -200,7 +218,7 @@ export function readReviewValue(root: string, options: { feature?: string; stati
     const directory = path.join(base, feature);
     const runs = path.join(directory, "runs");
     if (!existsSync(runs)) continue;
-    const ledger = readLedger(directory, warnings);
+    const ledger = readReviewOutcomes(directory, warnings);
     const state = readState(directory);
     for (const entry of readdirSync(runs, { withFileTypes: true })) {
       if (!entry.isDirectory()) continue;
